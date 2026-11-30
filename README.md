@@ -91,6 +91,8 @@ locally with:
 bash scripts/test-smoke.sh
 bash scripts/test-smoke-selftest.sh
 bash scripts/test-health-check-gate.sh
+bash scripts/test-gate-reachable.sh
+bash scripts/test-fedora-maintenance-daily.sh
 bash scripts/test-dry-run.sh
 ```
 
@@ -103,6 +105,13 @@ install (not just a direct repo checkout) via `REPO_ROOT` / `PATH` /
 from system-health-check's own hourly notification when it flags swap/RAM
 pressure or when the health check can't be found at all, using a faked
 `free` so it never depends on this machine's real memory/swap state.
+`scripts/test-gate-reachable.sh` is a second, narrower F-2585 regression
+guard: it proves the gate is actually *reached* under `set -Eeuo pipefail`
+even when a step right before it (`maybe_reboot_hint`'s `needs-restarting
+-r`, `check_updates_daily`'s `dnf check-update`) returns its normal non-zero
+"expected" exit code. `scripts/test-fedora-maintenance-daily.sh` (F-2584)
+proves `daily` installs nothing and only lists updates unless `AUTO_INSTALL=1`
+is set.
 
 ## Operating the scripts
 
