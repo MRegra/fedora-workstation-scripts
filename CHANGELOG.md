@@ -57,7 +57,8 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   them, per Fedora's own guidance that a single workstation should default
   to notify/download-only. Set `AUTO_INSTALL=1` to restore the previous
   unattended-install behavior for `daily`. `monthly`/`major` are unchanged.
-  (F-2584)
+  Regression test: `scripts/test-fedora-maintenance-daily.sh`, run by the
+  `smoke` CI job on every push/PR. (F-2584)
 - `renovate/default.json`: shared Renovate preset other repos extend
   (`github>MRegra/fedora-workstation-scripts//renovate/default`). Weekly
   grouped non-major PRs per ecosystem, one PR per major update, immediate
