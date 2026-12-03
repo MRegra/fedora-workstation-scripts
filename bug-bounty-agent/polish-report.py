@@ -13,6 +13,8 @@ import json
 import sys
 from pathlib import Path
 
+from finding_shapes import assign_reports, normalize_finding, score
+
 # anthropic is only needed by polish() (the actual LLM call). It is imported
 # lazily there so that find_report_by_rank()/_load_findings_file() and other
 # pure file-handling helpers can be used (e.g. by tests) without requiring
@@ -69,10 +71,15 @@ def _load_findings_file(output_dir):
         if fpath.exists():
             with open(fpath) as f:
                 data = json.load(f)
-            return data if isinstance(data, list) else data.get("findings", [])
+            raw = data if isinstance(data, list) else data.get("findings", [])
+            return [normalize_finding(f) for f in raw]
     return None
 
 def find_report_by_rank(output_dir, rank):
+    """Resolve --rank N to the same finding morning-review.py shows at rank
+    N (same score() ordering) and its matched report, using assign_reports()
+    so distinct findings don't all collapse onto the same (alphabetically
+    first) report."""
     reports_dir = output_dir / "reports"
 
     if not reports_dir.exists():
@@ -83,17 +90,11 @@ def find_report_by_rank(output_dir, rank):
         return None, None
 
     findings = _load_findings_file(output_dir)
-    if findings is not None:
-        findings.sort(key=lambda x: (
-            {"critical": 4, "high": 3, "medium": 2, "low": 1}.get(x.get("severity","").lower(), 0)
-        ), reverse=True)
-
+    if findings:
+        findings.sort(key=score, reverse=True)
         if rank <= len(findings):
-            finding = findings[rank - 1]
-            fid = str(finding.get("id", ""))
-            matches = list(reports_dir.glob(f"*{fid}*.md")) if fid else []
-            if matches:
-                return matches[0], finding
+            report_paths = assign_reports(findings, output_dir)
+            return report_paths[rank - 1], findings[rank - 1]
 
     if rank <= len(all_reports):
         return all_reports[rank - 1], None

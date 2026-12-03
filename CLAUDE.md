@@ -106,8 +106,17 @@ scripts. The CI safety net (`smoke` job in `.github/workflows/ci.yml`) is:
   `bug-bounty-agent/morning-review.py` and `polish-report.py` must read the
   files `orchestrator.py` actually writes — `poc_results.json` /
   `triaged_findings.json` / `raw_findings.json` — not the stale,
-  never-written `output/findings.json`; builds a fixture `output/` dir and
-  asserts both tools load the fixture finding instead of reporting none).
+  never-written `output/findings.json`, AND must understand the finding
+  shapes those files actually contain (nmap/secret-exposure/param-discovery
+  dicts with `name`/`type`/`host`, raw nuclei JSON with `info.severity`, and
+  `poc_status == "confirmed"` rather than an invented `poc_confirmed`
+  field). `bug-bounty-agent/finding_shapes.py` derives id/title/severity/
+  category/url/poc_confirmed from whichever shape arrived and is shared by
+  both tools (and by `orchestrator.py`'s own report-filename slug) so they
+  can't drift apart again. The test builds a fixture `output/` dir from
+  orchestrator.py's real shapes and asserts morning-review.py shows all 4
+  findings with the critical one ranked first and `polish-report.py`'s
+  `find_report_by_rank()` resolves to that same finding's own report.
 
 `shellcheck` and `gitleaks` run on every push/PR via CI (see above). The
 Python side (`bug-bounty-agent/`, `local-ai-agent/`) has no automated tests or

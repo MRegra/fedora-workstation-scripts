@@ -14,7 +14,8 @@ import os
 import sys
 from pathlib import Path
 
-SEVERITY_SCORE = {"critical": 100, "high": 80, "medium": 50, "low": 15, "info": 2}
+from finding_shapes import assign_reports, normalize_finding, score as _score
+
 CATEGORY_TIME = {
     "idor": 20, "auth": 20, "sqli": 15, "ssrf": 15, "ssti": 15,
     "xss": 10, "cors": 10, "lfi": 10, "redirect": 8, "header-injection": 8,
@@ -39,27 +40,9 @@ def _severity_color(s):
     if s == "medium": return _color(s.upper(), YELLOW)
     return _color(s.upper(), DIM)
 
-def _score(f):
-    base = SEVERITY_SCORE.get(f.get("severity", "info").lower(), 2)
-    poc = 15 if f.get("poc_confirmed") else 0
-    evidence = min(len(f.get("evidence", [])) * 3, 15)
-    browser = 10 if f.get("source") == "browser" else 0
-    return base + poc + evidence + browser
-
 def _est_time(f):
     cat = f.get("category", "").lower()
     return CATEGORY_TIME.get(cat, 12)
-
-def _report_path(output_dir, finding_id):
-    reports = output_dir / "reports"
-    if reports.exists():
-        matches = list(reports.glob(f"*{finding_id}*.md"))
-        if matches:
-            return matches[0]
-        all_reports = sorted(reports.glob("*.md"))
-        if all_reports:
-            return all_reports[0]
-    return None
 
 def load_findings(output_dir):
     # orchestrator.py never writes a consolidated findings.json. Each phase
@@ -72,9 +55,8 @@ def load_findings(output_dir):
         if fpath.exists():
             with open(fpath) as f:
                 data = json.load(f)
-            if isinstance(data, list):
-                return data
-            return data.get("findings", [])
+            raw = data if isinstance(data, list) else data.get("findings", [])
+            return [normalize_finding(f) for f in raw]
     return []
 
 def deduplicate(findings):
@@ -105,8 +87,7 @@ def print_header(output_dir, findings):
             print(f"{_severity_color(sev)}: {n}", end="  ")
     print()
 
-def print_finding(rank, f, output_dir):
-    idx = f.get("id", f"#{rank}")
+def print_finding(rank, f, report_path):
     sev = f.get("severity", "info")
     cat = f.get("category", "unknown")
     url = f.get("url", f.get("target", "—"))
@@ -123,17 +104,15 @@ def print_finding(rank, f, output_dir):
     if evidence:
         print(f"     Evidence: {evidence[0][:100]}")
 
-    rpath = _report_path(output_dir, str(idx))
-    if rpath:
-        print(f"     Draft   : {rpath}")
+    if report_path:
+        print(f"     Draft   : {report_path}")
     else:
         print(f"     Draft   : {_color('no draft report found', DIM)}")
 
-def print_summary(ranked, output_dir):
+def print_summary(ranked, report_paths):
     total_time = sum(_est_time(f) for f in ranked)
     with_poc = sum(1 for f in ranked if f.get("poc_confirmed"))
-    with_draft = sum(1 for f in ranked
-                     if _report_path(output_dir, str(f.get("id", ""))) is not None)
+    with_draft = sum(1 for p in report_paths if p is not None)
 
     print(_color("\n  ─────────────────────────────────────────────", DIM))
     print(f"  Findings shown: {len(ranked)}  |  With PoC: {with_poc}  |  With draft: {with_draft}")
@@ -178,11 +157,12 @@ def main():
     print_header(output_dir, findings)
 
     show = findings if args.all else findings[: args.top]
-    for i, f in enumerate(show, 1):
-        print_finding(i, f, output_dir)
+    report_paths = assign_reports(show, output_dir)
+    for i, (f, rpath) in enumerate(zip(show, report_paths), 1):
+        print_finding(i, f, rpath)
         f["_rank"] = i  # tag for polish-report
 
-    print_summary(show, output_dir)
+    print_summary(show, report_paths)
     print_next_steps(show, args.platform, output_dir)
 
 

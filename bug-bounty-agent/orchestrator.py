@@ -541,7 +541,12 @@ Otherwise write the full report in markdown."""
                 log.info("  → false positive or no impact: %s", report_text[:120])
                 continue
 
-            slug = re.sub(r"[^a-zA-Z0-9-]", "-", finding.get("name", f"finding-{idx+1}"))[:50]
+            # Raw nuclei findings have no top-level "name" (the human title is
+            # info.name) — fall back to that before the generic index, so
+            # morning-review.py/polish-report.py can match this report back
+            # to the finding by name-derived id (see finding_shapes.py).
+            name = finding.get("name") or finding.get("info", {}).get("name") or f"finding-{idx+1}"
+            slug = re.sub(r"[^a-zA-Z0-9-]", "-", name)[:50]
             ts = datetime.now().strftime("%Y%m%d-%H%M%S")
             path = reports_dir / f"{ts}-{slug}.md"
             path.write_text(
