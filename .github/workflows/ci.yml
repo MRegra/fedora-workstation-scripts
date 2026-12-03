@@ -137,3 +137,16 @@ jobs:
         run: bash scripts/test-dry-run.sh
       - name: Morning-review/polish-report findings-file regression test (F-3087; no sudo/root needed)
         run: bash scripts/test-morning-review-findings.sh
+      - name: ffuf scope/time-budget regression tests (F-3089; no sudo/root needed)
+        # test_ffuf_params_scope.py mocks every subprocess/network call
+        # (run_tool, tool_available, or a trivial local ffuf stub) and runs
+        # in well under a second — see its own
+        # FfufParamsSuiteWallClockTest. This step-level timeout is a second,
+        # independent backstop: if a future change ever lets one of those
+        # tests fall through to a real ffuf/network call, ffuf_params()'s
+        # own -maxtime budget (default cap 600s + 30s exit grace) could
+        # block for up to ~10.5 minutes, so this step fails fast instead of
+        # silently consuming the runner the way run 47048083398 did
+        # post-merge (PR #23/35c5443, rolled back as PR #25).
+        timeout-minutes: 3
+        run: python3 -I bug-bounty-agent/test_ffuf_params_scope.py -v
