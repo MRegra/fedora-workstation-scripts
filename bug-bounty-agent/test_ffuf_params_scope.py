@@ -40,6 +40,27 @@ def _install_fake_ffuf(bin_dir: Path, result_json: Path) -> None:
     fake_ffuf.chmod(fake_ffuf.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
 
 
+def _install_argv_recording_ffuf(bin_dir: Path, argv_file: Path) -> None:
+    """Write a stub `ffuf` that records its argv (one per line) and exits 0
+    without writing the -o result file, so the test can inspect the command
+    line ffuf_params() actually built."""
+    fake_ffuf = bin_dir / "ffuf"
+    fake_ffuf.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$@\" > \"{argv_file}\"\n"
+        "exit 0\n"
+    )
+    fake_ffuf.chmod(fake_ffuf.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _install_failing_ffuf(bin_dir: Path) -> None:
+    """Write a stub `ffuf` that fails without writing any -o result file,
+    simulating a dead host / timeout / DNS error on a later URL."""
+    fake_ffuf = bin_dir / "ffuf"
+    fake_ffuf.write_text("#!/bin/sh\nexit 1\n")
+    fake_ffuf.chmod(fake_ffuf.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+
+
 class FfufParamsScopeTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -76,6 +97,84 @@ class FfufParamsScopeTest(unittest.TestCase):
         in_scope_url = "https://example.com/path"
         self.assertFalse(orchestrator.is_in_scope(in_scope_url, {}))
         self.assertTrue(orchestrator.is_in_scope(in_scope_url, REAL_SCOPE))
+
+
+class FfufParamsRateLimitTest(unittest.TestCase):
+    """Regression for the adversary's F-3089 follow-up: enabling ffuf_params()
+    must honor scope['rate_limit']['requests_per_second'] instead of a
+    hardcoded -rate 30 / -t 10 that ignores the program's configured limit."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.output_dir = Path(self._tmp.name) / "output"
+        self.output_dir.mkdir()
+        self.bin_dir = Path(self._tmp.name) / "bin"
+        self.bin_dir.mkdir()
+        self.argv_file = Path(self._tmp.name) / "argv.txt"
+        _install_argv_recording_ffuf(self.bin_dir, self.argv_file)
+
+        self._old_path = os.environ["PATH"]
+        os.environ["PATH"] = str(self.bin_dir) + os.pathsep + self._old_path
+        self.addCleanup(lambda: os.environ.update(PATH=self._old_path))
+
+    def test_rate_follows_configured_rate_limit(self):
+        scope = {
+            "in_scope": {"domains": ["example.com"]},
+            "rate_limit": {"requests_per_second": 5},
+        }
+        orchestrator.ffuf_params("https://example.com/x", None, self.output_dir, _LOG, scope)
+        argv = self.argv_file.read_text().splitlines()
+        self.assertIn("-rate", argv)
+        rate = int(argv[argv.index("-rate") + 1])
+        self.assertLessEqual(rate, 5)
+        threads = int(argv[argv.index("-t") + 1])
+        self.assertLessEqual(threads, 5)
+
+    def test_rate_defaults_to_five_without_rate_limit_config(self):
+        scope = {"in_scope": {"domains": ["example.com"]}}
+        orchestrator.ffuf_params("https://example.com/x", None, self.output_dir, _LOG, scope)
+        argv = self.argv_file.read_text().splitlines()
+        rate = int(argv[argv.index("-rate") + 1])
+        self.assertLessEqual(rate, 5)
+
+
+class FfufParamsStaleResultTest(unittest.TestCase):
+    """Regression for the adversary's F-3089 follow-up: a stale
+    ffuf_result.json from a previous URL must not be reported as the next
+    URL's discovered parameters when ffuf fails on that next URL."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.output_dir = Path(self._tmp.name) / "output"
+        self.output_dir.mkdir()
+        self.bin_dir = Path(self._tmp.name) / "bin"
+        self.bin_dir.mkdir()
+        self._old_path = os.environ["PATH"]
+        os.environ["PATH"] = str(self.bin_dir) + os.pathsep + self._old_path
+        self.addCleanup(lambda: os.environ.update(PATH=self._old_path))
+
+    def test_failed_run_does_not_reuse_previous_urls_results(self):
+        wildcard_scope = {"in_scope": {"domains": ["*.example.com"]}}
+        result_json = self.output_dir / "ffuf_result.json"
+        _install_fake_ffuf(self.bin_dir, result_json)
+        found_a = orchestrator.ffuf_params(
+            "https://a.example.com/", None, self.output_dir, _LOG, wildcard_scope
+        )
+        self.assertFalse(found_a)  # fake_ffuf's own run wrote "results": []
+        # Simulate URL A genuinely having a discovered param on disk.
+        result_json.write_text('{"results": [{"input": {"FUZZ": "debug"}}]}')
+
+        # Now URL B's ffuf invocation fails outright (host down / timeout)
+        # and writes nothing — ffuf_params() must not report URL A's stale
+        # "debug" param for URL B.
+        _install_failing_ffuf(self.bin_dir)
+        found_b = orchestrator.ffuf_params(
+            "https://b.example.com/", None, self.output_dir, _LOG, wildcard_scope
+        )
+        self.assertEqual(found_b, [])
+        self.assertFalse(result_json.exists())
 
 
 if __name__ == "__main__":

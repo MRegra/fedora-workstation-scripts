@@ -356,16 +356,23 @@ def ffuf_params(url: str, wordlist_path: Optional[str], output_dir: Path, log: l
         wl = str(wl_path)
 
     ffuf_out = output_dir / "ffuf_result.json"
+    # Fresh output file per call — ffuf_out is only written on success, so a
+    # stale file from a previous URL must not be mistaken for this URL's result.
+    if ffuf_out.exists():
+        ffuf_out.unlink()
     sep = "&" if "?" in url else "?"
     fuzz_url = f"{url}{sep}FUZZ=test_value_12345"
+
+    rate = scope.get("rate_limit", {}).get("requests_per_second", 5)
+    threads = max(1, min(10, int(rate)))
 
     out = run_tool([
         "ffuf", "-u", fuzz_url, "-w", wl,
         "-mc", "200,201,301,302,403",
         "-fs", "0",
         "-json", "-o", str(ffuf_out),
-        "-t", "10",   # 10 threads — polite
-        "-rate", "30",
+        "-t", str(threads),      # thread count capped to the configured rate — polite
+        "-rate", str(rate),      # honor scope.rate_limit.requests_per_second (default 5)
         "-s",         # silent
     ], timeout=120, log=log)
 
@@ -813,6 +820,7 @@ def phase_scan(scope: dict, state: dict, output_dir: Path, log: logging.Logger, 
     if "ffuf" not in skip and tool_available("ffuf") and not dry_run:
         wordlist = scan_cfg.get("ffuf_wordlist", "")
         interesting = [t for t in targets if "?" not in t][:10]  # param-less URLs only
+        ffuf_delay = scope.get("rate_limit", {}).get("delay_between_hosts", 2)
         for url in interesting:
             if not is_in_scope(url, scope):
                 continue
@@ -826,6 +834,7 @@ def phase_scan(scope: dict, state: dict, output_dir: Path, log: logging.Logger, 
                     "triage_note": f"Parameters {params} not in normal page flow — test for injection",
                 })
                 log.info("ffuf: found params %s at %s", params, url)
+            time.sleep(ffuf_delay)
     elif dry_run:
         log.info("[DRY-RUN] ffuf would run parameter discovery on top targets")
 
