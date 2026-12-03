@@ -38,7 +38,6 @@ Env vars:
 import argparse
 import json
 import logging
-import math
 import os
 import re
 import subprocess
@@ -93,16 +92,6 @@ _BUILTIN_PARAMS = [
     "dest", "host", "domain", "server", "proxy", "src", "ref", "forward", "data",
     "input", "template", "view", "lang", "debug", "test", "admin", "mode",
 ]
-
-# ffuf time-budget tuning (F-3089 round 4). ffuf only writes its -o result
-# file on a clean exit, so a wordlist that would take longer than the
-# subprocess timeout to run at the configured (polite) rate must never be
-# cut off by that subprocess timeout — it has to be bounded by ffuf's own
-# -maxtime instead, which lets ffuf exit cleanly and keep partial results.
-_FFUF_CALIBRATION_REQS = 10     # extra requests ffuf's -ac baseline probes send
-_FFUF_TIME_MARGIN = 5           # safety margin (seconds) added to the estimate
-_FFUF_DEFAULT_MAX_SECONDS = 600  # per-URL cap when scan.ffuf_max_seconds is absent/invalid
-_FFUF_EXIT_GRACE = 30           # subprocess timeout headroom above -maxtime
 
 # Regex patterns for secrets in JS files
 _JS_SECRET_PATTERNS = {
@@ -350,94 +339,34 @@ def analyze_js_files(
 # ffuf parameter discovery
 # ---------------------------------------------------------------------------
 
-def ffuf_params(url: str, wordlist_path: Optional[str], output_dir: Path, log: logging.Logger,
-                 scope: dict) -> list[str]:
+def ffuf_params(url: str, wordlist_path: Optional[str], output_dir: Path, log: logging.Logger) -> list[str]:
     """Fuzz for hidden GET parameters. Returns list of discovered param names."""
     if not tool_available("ffuf"):
         return []
-    if not is_in_scope(url, scope):
+    if not is_in_scope(url, {}):  # basic check — caller ensures scope
         return []
 
-    # Use provided wordlist or write built-in params to a temp file.
-    # is_file() (not exists()) so a configured directory path falls through to
-    # the built-in list instead of failing open(); counting is done in binary
-    # mode so a wordlist with a stray non-UTF-8 byte (real public wordlists have
-    # these) doesn't raise UnicodeDecodeError — ffuf reads such files fine, only
-    # Python's text-mode read_text() choked on them.
-    wl: Optional[str] = None
-    wl_len = 0
-    if wordlist_path and Path(wordlist_path).is_file():
-        try:
-            with open(wordlist_path, "rb") as f:
-                wl_len = sum(1 for line in f if line.strip())
-            wl = wordlist_path
-        except OSError as exc:
-            log.warning(
-                "ffuf wordlist %s could not be read (%s) — falling back to the "
-                "built-in parameter list", wordlist_path, exc,
-            )
-    if wl is None:
+    # Use provided wordlist or write built-in params to a temp file
+    if wordlist_path and Path(wordlist_path).exists():
+        wl = wordlist_path
+    else:
         wl_path = output_dir / "builtin_params.txt"
         wl_path.write_text("\n".join(_BUILTIN_PARAMS))
         wl = str(wl_path)
-        wl_len = len(_BUILTIN_PARAMS)
 
     ffuf_out = output_dir / "ffuf_result.json"
-    # Fresh output file per call — ffuf_out is only written on success, so a
-    # stale file from a previous URL must not be mistaken for this URL's result.
-    if ffuf_out.exists():
-        ffuf_out.unlink()
     sep = "&" if "?" in url else "?"
     fuzz_url = f"{url}{sep}FUZZ=test_value_12345"
-
-    rate = scope.get("rate_limit", {}).get("requests_per_second", 5)
-    # ffuf's -rate/-t only accept integers; a fractional rate (e.g. 0.5) would
-    # otherwise make ffuf exit on a parse error and silently discover nothing.
-    rate_int = max(1, int(rate))
-    threads = max(1, min(10, rate_int))
-    # ...but rounding a sub-1 rate (e.g. 0.5) up to -rate 1 would send double
-    # the program's allowed request rate. Enforce it instead with a single
-    # thread and a per-request delay (-p, seconds, rounded up so the effective
-    # rate never exceeds the configured one).
-    eff_rate = float(rate_int)
-    delay_args: list[str] = []
-    if 0 < rate < 1:
-        threads = 1
-        eff_rate = float(rate)
-        delay_args = ["-p", f"{math.ceil(100 / rate) / 100:.2f}"]
-
-    # Time-bound ffuf with its own -maxtime instead of relying on the
-    # subprocess timeout to cut it off: ffuf writes -o only on a clean exit,
-    # so a hard kill from outside discards every result for the whole run.
-    # -maxtime makes ffuf stop itself and persist whatever it collected.
-    cap = scope.get("scan", {}).get("ffuf_max_seconds", _FFUF_DEFAULT_MAX_SECONDS)
-    if not isinstance(cap, int) or isinstance(cap, bool) or cap <= 0:
-        cap = _FFUF_DEFAULT_MAX_SECONDS
-    needed = math.ceil((wl_len + _FFUF_CALIBRATION_REQS) / eff_rate) + _FFUF_TIME_MARGIN
-    maxtime = max(10, min(needed, cap))
-    if needed > cap:
-        covered = max(0, int(cap * eff_rate) - _FFUF_CALIBRATION_REQS)
-        log.warning(
-            "ffuf time budget: %d wordlist entries requested but only ~%d fit "
-            "in the %ds cap at %g req/s — results for %s will be partial. "
-            "Raise scan.ffuf_max_seconds or use a shorter ffuf_wordlist.",
-            wl_len, covered, cap, eff_rate, url,
-        )
 
     out = run_tool([
         "ffuf", "-u", fuzz_url, "-w", wl,
         "-mc", "200,201,301,302,403",
         "-fs", "0",
-        "-ac",        # auto-calibrate: filter out responses identical to a
-                      # baseline so pages that ignore unknown params don't
-                      # report every wordlist entry as a hidden parameter
         "-json", "-o", str(ffuf_out),
-        "-t", str(threads),      # thread count capped to the configured rate — polite
-        "-rate", str(rate_int),  # honor scope.rate_limit.requests_per_second (default 5)
-        *delay_args,             # sub-1 req/s: per-request delay on one thread
-        "-maxtime", str(maxtime),  # ffuf stops itself and keeps partial results
+        "-t", "10",   # 10 threads — polite
+        "-rate", "30",
         "-s",         # silent
-    ], timeout=maxtime + _FFUF_EXIT_GRACE, log=log)
+    ], timeout=120, log=log)
 
     discovered: list[str] = []
     if ffuf_out.exists():
@@ -883,12 +812,11 @@ def phase_scan(scope: dict, state: dict, output_dir: Path, log: logging.Logger, 
     if "ffuf" not in skip and tool_available("ffuf") and not dry_run:
         wordlist = scan_cfg.get("ffuf_wordlist", "")
         interesting = [t for t in targets if "?" not in t][:10]  # param-less URLs only
-        ffuf_delay = scope.get("rate_limit", {}).get("delay_between_hosts", 2)
         for url in interesting:
             if not is_in_scope(url, scope):
                 continue
             log.debug("ffuf: discovering params at %s", url)
-            params = ffuf_params(url, wordlist or None, output_dir, log, scope)
+            params = ffuf_params(url, wordlist or None, output_dir, log)
             if params:
                 all_findings.append({
                     "name": f"Hidden parameters discovered: {url}",
@@ -897,7 +825,6 @@ def phase_scan(scope: dict, state: dict, output_dir: Path, log: logging.Logger, 
                     "triage_note": f"Parameters {params} not in normal page flow — test for injection",
                 })
                 log.info("ffuf: found params %s at %s", params, url)
-            time.sleep(ffuf_delay)
     elif dry_run:
         log.info("[DRY-RUN] ffuf would run parameter discovery on top targets")
 

@@ -37,16 +37,6 @@ scan:
     - "medium"
   nmap_ports: "80,443,8080,8443,8888,3000,5000,9000,9200,6379,27017"
   ffuf_wordlist: ""              # path to param wordlist — leave empty for built-in
-  ffuf_max_seconds: 600           # per-URL cap on ffuf's own -maxtime. ffuf always
-                                  # stops itself at this cap (or sooner, once the
-                                  # wordlist is exhausted) and writes whatever
-                                  # results it has so far — never discarded, but
-                                  # possibly partial for a large ffuf_wordlist.
-                                  # Worst case across a run is (number of URLs)
-                                  # x this cap, e.g. 10 URLs x 600s = 100min.
-                                  # Rough coverage per URL is about
-                                  # ffuf_max_seconds * rate_limit.requests_per_second
-                                  # wordlist entries.
   skip_tools: []                 # tool names to skip: [nmap, gau, gowitness]
 
 # Test accounts for IDOR testing — create these yourself on the target platform.
