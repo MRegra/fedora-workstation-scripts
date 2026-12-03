@@ -364,15 +364,21 @@ def ffuf_params(url: str, wordlist_path: Optional[str], output_dir: Path, log: l
     fuzz_url = f"{url}{sep}FUZZ=test_value_12345"
 
     rate = scope.get("rate_limit", {}).get("requests_per_second", 5)
-    threads = max(1, min(10, int(rate)))
+    # ffuf's -rate/-t only accept integers; a fractional rate (e.g. 0.5) would
+    # otherwise make ffuf exit on a parse error and silently discover nothing.
+    rate_int = max(1, int(rate))
+    threads = max(1, min(10, rate_int))
 
     out = run_tool([
         "ffuf", "-u", fuzz_url, "-w", wl,
         "-mc", "200,201,301,302,403",
         "-fs", "0",
+        "-ac",        # auto-calibrate: filter out responses identical to a
+                      # baseline so pages that ignore unknown params don't
+                      # report every wordlist entry as a hidden parameter
         "-json", "-o", str(ffuf_out),
         "-t", str(threads),      # thread count capped to the configured rate — polite
-        "-rate", str(rate),      # honor scope.rate_limit.requests_per_second (default 5)
+        "-rate", str(rate_int),  # honor scope.rate_limit.requests_per_second (default 5)
         "-s",         # silent
     ], timeout=120, log=log)
 

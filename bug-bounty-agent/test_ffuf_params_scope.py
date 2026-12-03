@@ -138,6 +138,30 @@ class FfufParamsRateLimitTest(unittest.TestCase):
         rate = int(argv[argv.index("-rate") + 1])
         self.assertLessEqual(rate, 5)
 
+    def test_fractional_rate_is_coerced_to_a_valid_integer(self):
+        # ffuf's -rate/-t flags only accept integers; a fractional
+        # requests_per_second must not be passed through as-is (ffuf would
+        # exit on a parse error and param discovery would silently no-op).
+        scope = {
+            "in_scope": {"domains": ["example.com"]},
+            "rate_limit": {"requests_per_second": 0.5},
+        }
+        orchestrator.ffuf_params("https://example.com/x", None, self.output_dir, _LOG, scope)
+        argv = self.argv_file.read_text().splitlines()
+        rate = argv[argv.index("-rate") + 1]
+        self.assertEqual(int(rate), float(rate))  # no decimal point, parses as int
+        self.assertGreaterEqual(int(rate), 1)
+
+    def test_invokes_ffuf_with_auto_calibration(self):
+        # Without -ac, a page that ignores unknown query parameters returns
+        # the same response for every wordlist entry, so ffuf (and thus
+        # ffuf_params) would report every entry as a "discovered" hidden
+        # parameter. -ac filters those out via ffuf's baseline calibration.
+        scope = {"in_scope": {"domains": ["example.com"]}}
+        orchestrator.ffuf_params("https://example.com/x", None, self.output_dir, _LOG, scope)
+        argv = self.argv_file.read_text().splitlines()
+        self.assertIn("-ac", argv)
+
 
 class FfufParamsStaleResultTest(unittest.TestCase):
     """Regression for the adversary's F-3089 follow-up: a stale
