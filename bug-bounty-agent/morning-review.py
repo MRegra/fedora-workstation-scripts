@@ -20,7 +20,7 @@ from pathlib import Path
 # ModuleNotFoundError. Add it back explicitly.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from finding_shapes import assign_reports, rank_findings
+from finding_shapes import assign_reports, load_findings_file, rank_findings
 
 CATEGORY_TIME = {
     "idor": 20, "auth": 20, "sqli": 15, "ssrf": 15, "ssti": 15,
@@ -51,21 +51,11 @@ def _est_time(f):
     return CATEGORY_TIME.get(cat, 12)
 
 def load_findings(output_dir):
-    # orchestrator.py never writes a consolidated findings.json. Each phase
-    # writes its own file: poc_results.json (phase_poc, most complete —
-    # includes poc_status/poc_confirmed) or, if PoC wasn't run yet,
-    # triaged_findings.json (phase_scan). Mirror orchestrator.py's
-    # phase_report fallback order so morning-review sees what actually ran.
+    # orchestrator.py never writes a consolidated findings.json; see
+    # finding_shapes.load_findings_file() for which per-phase file is read.
     # The path is also returned so assign_reports() can ignore reports from
     # before this run (reports/ is never cleared between nightly runs).
-    for name in ("poc_results.json", "triaged_findings.json", "raw_findings.json"):
-        fpath = output_dir / name
-        if fpath.exists():
-            with open(fpath) as f:
-                data = json.load(f)
-            raw = data if isinstance(data, list) else data.get("findings", [])
-            return raw, fpath
-    return [], None
+    return load_findings_file(output_dir)
 
 def print_header(output_dir, findings):
     total = len(findings)

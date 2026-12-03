@@ -19,7 +19,7 @@ from pathlib import Path
 # ModuleNotFoundError. Add it back explicitly.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from finding_shapes import assign_reports, rank_findings
+from finding_shapes import assign_reports, load_findings_file, rank_findings
 
 # anthropic is only needed by polish() (the actual LLM call). It is imported
 # lazily there so that find_report_by_rank()/_load_findings_file() and other
@@ -69,20 +69,14 @@ PLATFORM_SYSTEMS = {
 }
 
 def _load_findings_file(output_dir):
-    """Mirror orchestrator.py's phase_report fallback: it never writes a
-    consolidated findings.json, only poc_results.json (phase_poc) or
-    triaged_findings.json (phase_scan, if PoC hasn't run yet).
-
-    Also returns the path read, so assign_reports() can ignore reports from
-    before this run (reports/ is never cleared between nightly runs)."""
-    for name in ("poc_results.json", "triaged_findings.json", "raw_findings.json"):
-        fpath = output_dir / name
-        if fpath.exists():
-            with open(fpath) as f:
-                data = json.load(f)
-            raw = data if isinstance(data, list) else data.get("findings", [])
-            return rank_findings(raw), fpath
-    return None, None
+    """Ranked findings from the file finding_shapes.load_findings_file()
+    picks (orchestrator.py never writes a consolidated findings.json), plus
+    the path read, so assign_reports() can ignore reports from before this
+    run (reports/ is never cleared between nightly runs)."""
+    raw, fpath = load_findings_file(output_dir)
+    if fpath is None:
+        return None, None
+    return rank_findings(raw), fpath
 
 def find_report_by_rank(output_dir, rank):
     """Resolve --rank N to the same finding morning-review.py shows at rank

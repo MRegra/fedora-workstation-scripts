@@ -477,4 +477,70 @@ else
     bad "case F: load_context() failed on dict poc_evidence. Output:\n$f_out"
 fi
 
+# --- Cases G/H: built in one python fixture step. ---
+python3 -I - "$WORK" <<'PYEOF'
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+work = Path(sys.argv[1])
+base = time.time() - 3600
+
+
+def write_report(path, finding):
+    path.write_text(
+        f"# x\n\nbody\n\n---\n\n## Raw Finding\n\n```json\n{json.dumps(finding, indent=2)}\n```\n",
+        encoding="utf-8",
+    )
+
+
+def at(path, mtime):
+    os.utime(path, (mtime, mtime))
+
+# Case G: a finding with no matched-at/url/host/target (e.g. one an LLM
+# triage pass rewrote) must still match the report that embeds it — the
+# normalized finding must hash to the same finding_key() as the raw one.
+g = work / "caseG" / "output"
+(g / "reports").mkdir(parents=True)
+finding_g = {"name": "Targetless finding", "type": "other",
+             "severity": "high", "poc_status": "confirmed"}
+(g / "poc_results.json").write_text(json.dumps([finding_g]))
+at(g / "poc_results.json", base)
+write_report(g / "reports" / "20261203010100-Targetless-finding.md", finding_g)
+at(g / "reports" / "20261203010100-Targetless-finding.md", base + 10)
+
+# Case H: last night ran all phases (poc_results.json + its report);
+# tonight ran `--phases recon scan` only, so triaged_findings.json is newer
+# than poc_results.json. The tools must show tonight's triaged finding,
+# not last night's stale PoC results.
+h = work / "caseH" / "output"
+(h / "reports").mkdir(parents=True)
+old = {"name": "Last night finding", "type": "nmap", "host": "old.example.test",
+       "poc_status": "confirmed"}
+new = {"name": "Tonight finding", "type": "nmap", "host": "new.example.test"}
+(h / "poc_results.json").write_text(json.dumps([old]))
+at(h / "poc_results.json", base - 86400)
+write_report(h / "reports" / "20261202010100-Last-night-finding.md", old)
+at(h / "reports" / "20261202010100-Last-night-finding.md", base - 86000)
+(h / "triaged_findings.json").write_text(json.dumps([new]))
+at(h / "triaged_findings.json", base)
+PYEOF
+
+CASE_G="$WORK/caseG/output"
+if lookup "$CASE_G" 1 | grep -q "REPORT_PATH=.*Targetless-finding.md"; then
+    pass "case G: a finding with no target still resolves to its own report"
+else
+    bad "case G: target-less finding did not resolve to its report. Output:\n$(lookup "$CASE_G" 1)"
+fi
+
+CASE_H="$WORK/caseH/output"
+h_rank1="$(lookup "$CASE_H" 1)"
+if echo "$h_rank1" | grep -q "FINDING_TITLE=Tonight finding"; then
+    pass "case H: a poc_results.json older than triaged_findings.json is treated as stale"
+else
+    bad "case H: stale poc_results.json was read instead of tonight's triaged_findings.json. Output:\n$h_rank1"
+fi
+
 exit $status

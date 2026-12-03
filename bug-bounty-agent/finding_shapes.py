@@ -26,6 +26,37 @@ from pathlib import Path
 SEVERITY_SCORE = {"critical": 100, "high": 80, "medium": 50, "low": 15, "info": 2}
 
 
+FINDINGS_FILES = ("poc_results.json", "triaged_findings.json", "raw_findings.json")
+
+
+def load_findings_file(output_dir):
+    """Return (raw_findings, path) for the findings file to read, or ([], None).
+
+    orchestrator.py never writes a consolidated findings.json: phase_scan
+    writes raw_findings.json then triaged_findings.json, phase_poc writes
+    poc_results.json. Prefer them in that (phase_report) order, except that
+    a poc_results.json older than triaged_findings.json is from a previous
+    run — e.g. last night was `--phases recon scan` only — and reading it
+    would hide tonight's findings behind stale ones.
+    """
+    output_dir = Path(output_dir)
+    paths = [output_dir / name for name in FINDINGS_FILES]
+    present = [p for p in paths if p.exists()]
+    poc, triaged = paths[0], paths[1]
+    if poc in present and triaged in present:
+        try:
+            if poc.stat().st_mtime < triaged.stat().st_mtime:
+                present.remove(poc)
+        except OSError:
+            pass
+    for fpath in present:
+        with open(fpath) as f:
+            data = json.load(f)
+        raw = data if isinstance(data, list) else data.get("findings", [])
+        return raw, fpath
+    return [], None
+
+
 def display_name(raw: dict) -> str:
     """The human name for a finding, independent of shape."""
     return (
@@ -55,7 +86,10 @@ def normalize_finding(raw: dict) -> dict:
         or (raw.get("info", {}).get("tags") or [None])[0]
         or "unknown"
     )
-    url = raw.get("url") or raw.get("matched-at") or raw.get("host") or raw.get("target") or "—"
+    # No "—" placeholder here: finding_key() reads "url", so a sentinel would
+    # give a target-less finding a different key than the same finding
+    # embedded in its report. Display code supplies its own placeholder.
+    url = raw.get("url") or raw.get("matched-at") or raw.get("host") or raw.get("target")
     poc_confirmed = bool(raw.get("poc_confirmed")) or raw.get("poc_status") == "confirmed"
 
     out = dict(raw)
@@ -63,7 +97,8 @@ def normalize_finding(raw: dict) -> dict:
     out["title"] = raw.get("title") or name
     out["severity"] = severity
     out["category"] = category
-    out["url"] = url
+    if url:
+        out["url"] = url
     out["poc_confirmed"] = poc_confirmed
     return out
 
