@@ -114,7 +114,7 @@ scripts. The CI safety net (`smoke` job in `.github/workflows/ci.yml`) is:
   category/url/poc_confirmed from whichever shape arrived and is shared by
   both tools (and by `orchestrator.py`'s own report-filename slug) so they
   can't drift apart again. The test builds a fixture `output/` dir from
-  orchestrator.py's real shapes and asserts morning-review.py shows all 4
+  orchestrator.py's real shapes and asserts morning-review.py shows all 5
   findings with the critical one ranked first and `polish-report.py`'s
   `find_report_by_rank()` resolves to that same finding's own report.
 
