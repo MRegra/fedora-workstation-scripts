@@ -7,16 +7,17 @@
 
 `morning-review.py` and `polish-report.py` must show each finding its own
 draft report and polish it. `orchestrator.py`'s `phase_report` names reports
-`{ts}-{slug}.md`, where `slug` is `display_name(finding)[:50]`. That slug is
+`{ts}-{slug}.md`, where `slug` is the finding's `name` cut to 50 chars
+(`finding-{n}` for raw nuclei findings, which have no top-level `name`). That slug is
 not a unique identifier:
 
 - the same nuclei `info.name` fires on many hosts;
 - `"Header injection: {header} reflected"` doesn't include the host
-  (`orchestrator.py:483-485` keeps the URL in `host`, not in `name`);
-- `"Hidden parameters discovered: {url}"` (`orchestrator.py:894`) collides
+  (`test_header_injection()` keeps the URL in `host`, not in `name`);
+- `"Hidden parameters discovered: {url}"` (`phase_scan`'s ffuf step) collides
   across every URL on one host once the 50-char cut is applied.
 
-`reports/` is created with `mkdir(exist_ok=True)` (`orchestrator.py:557-558`)
+`reports/` is created with `mkdir(exist_ok=True)` (`claude_validate_and_report()`)
 and is never cleared between nightly runs, so it accumulates reports across
 many nights. Two earlier review rounds of F-3087 showed filename heuristics
 (first a bare fallback, then a slug substring match) attaching the wrong
@@ -27,7 +28,7 @@ draft then went into the LLM polish step.
 
 A report's identity is the finding JSON `orchestrator.py` already embeds as
 the last `## Raw Finding` block of every report it writes
-(`orchestrator.py:618-623`):
+(`claude_validate_and_report()`):
 
 - `finding_shapes.finding_key(raw)` hashes the identity fields only: the
   full (untruncated) display name, `template-id`, `type`, and the target
@@ -46,6 +47,11 @@ the last `## Raw Finding` block of every report it writes
   summaries. No key match means no draft — the tools never guess.
 - `deduplicate()` is keyed on `finding_key()` too, which also fixes the
   param-discovery truncation collision inside one run.
+- Which findings file is read is decided once, in
+  `finding_shapes.load_findings_file()`: `poc_results.json`, then
+  `triaged_findings.json`, then `raw_findings.json`, except that a
+  `poc_results.json` older than `triaged_findings.json` is skipped as a
+  previous run's (e.g. after a `--phases recon scan`-only night).
 - The filename slug is now cosmetic only; both tools call the same
   `rank_findings()` / `assign_reports()` so rank N means the same finding in
   `morning-review.py --top N` and `polish-report.py --rank N`.

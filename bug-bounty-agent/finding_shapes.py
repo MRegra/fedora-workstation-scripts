@@ -68,9 +68,9 @@ def display_name(raw: dict) -> str:
 
 
 def slugify(name: str) -> str:
-    """Mirror orchestrator.py's phase_report slug — report filenames are
-    f"{ts}-{slug}.md" — so finding <-> report matching works on real
-    output."""
+    """Same character rule as orchestrator.py's report-filename slug. Used
+    only for the derived display "id" — reports are matched by
+    finding_key(), never by filename."""
     return re.sub(r"[^a-zA-Z0-9-]", "-", name)[:50]
 
 
@@ -134,7 +134,8 @@ def finding_key(raw: dict) -> str:
 
 def report_finding(path: Path) -> dict | None:
     """Parse the finding JSON embedded as the LAST '## Raw Finding' section
-    of a report (orchestrator.py:627 appends it after the LLM-written text,
+    of a report (orchestrator.py's claude_validate_and_report() appends it after the
+    LLM-written text,
     so it is always the final section). Returns None on any parse error —
     a malformed or missing block must never be assigned to a finding."""
     try:

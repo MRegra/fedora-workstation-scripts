@@ -180,7 +180,8 @@ python3 polish-report.py --dir output/ --rank 1 --platform intigriti
 
 Both tools read whichever of `poc_results.json`, `triaged_findings.json` or
 `raw_findings.json` exists (in that order — there is no single consolidated
-`output/findings.json`), normalize every finding shape `orchestrator.py`
+`output/findings.json`; a `poc_results.json` older than
+`triaged_findings.json` is skipped as left over from a previous run), normalize every finding shape `orchestrator.py`
 actually writes, and rank them the same way, so `morning-review.py`'s rank N
 and `polish-report.py --rank N` always mean the same finding.
 
@@ -212,7 +213,7 @@ decide the match.
 | `scan` | `nuclei_findings.json`, `nmap_open_ports.txt`, `header_injection.json`, `js_secrets.json`, `raw_findings.json`, `triaged_findings.json` |
 | `browser` | `browser_findings.json`, screenshots per tested host |
 | `poc` | `poc/` directory — HTTP request files, dalfox output, sqlmap banner, interactsh callbacks; `poc_results.json` |
-| `report` | `reports/*.md` per finding, `chain_analysis.md` for multi-step attacks |
+| `report` | `reports/*.md` per finding, `{ts}-CHAIN-ANALYSIS.md` for multi-step attacks |
 
 ---
 

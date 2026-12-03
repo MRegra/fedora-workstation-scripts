@@ -70,8 +70,8 @@ OUT="$WORK/output"
 mkdir -p "$OUT/reports"
 
 # Build the fixture with python so the finding shapes and the report
-# filenames use the real algorithms orchestrator.py/finding_shapes.py use
-# (slug of the finding's name, or info.name for nuclei-shaped findings),
+# filenames follow orchestrator.py's naming (filenames are cosmetic only —
+# matching is by the embedded '## Raw Finding' JSON),
 # instead of hand-typed JSON that drifts from the real schema again.
 python3 -I - "$AGENT_DIR" "$WORK" <<'PYEOF'
 import json
