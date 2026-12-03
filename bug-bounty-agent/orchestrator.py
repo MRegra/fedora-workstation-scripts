@@ -339,11 +339,12 @@ def analyze_js_files(
 # ffuf parameter discovery
 # ---------------------------------------------------------------------------
 
-def ffuf_params(url: str, wordlist_path: Optional[str], output_dir: Path, log: logging.Logger) -> list[str]:
+def ffuf_params(url: str, wordlist_path: Optional[str], output_dir: Path, log: logging.Logger,
+                 scope: dict) -> list[str]:
     """Fuzz for hidden GET parameters. Returns list of discovered param names."""
     if not tool_available("ffuf"):
         return []
-    if not is_in_scope(url, {}):  # basic check — caller ensures scope
+    if not is_in_scope(url, scope):
         return []
 
     # Use provided wordlist or write built-in params to a temp file
@@ -816,7 +817,7 @@ def phase_scan(scope: dict, state: dict, output_dir: Path, log: logging.Logger, 
             if not is_in_scope(url, scope):
                 continue
             log.debug("ffuf: discovering params at %s", url)
-            params = ffuf_params(url, wordlist or None, output_dir, log)
+            params = ffuf_params(url, wordlist or None, output_dir, log, scope)
             if params:
                 all_findings.append({
                     "name": f"Hidden parameters discovered: {url}",
