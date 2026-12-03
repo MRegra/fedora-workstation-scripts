@@ -71,15 +71,18 @@ PLATFORM_SYSTEMS = {
 def _load_findings_file(output_dir):
     """Mirror orchestrator.py's phase_report fallback: it never writes a
     consolidated findings.json, only poc_results.json (phase_poc) or
-    triaged_findings.json (phase_scan, if PoC hasn't run yet)."""
+    triaged_findings.json (phase_scan, if PoC hasn't run yet).
+
+    Also returns the path read, so assign_reports() can ignore reports from
+    before this run (reports/ is never cleared between nightly runs)."""
     for name in ("poc_results.json", "triaged_findings.json", "raw_findings.json"):
         fpath = output_dir / name
         if fpath.exists():
             with open(fpath) as f:
                 data = json.load(f)
             raw = data if isinstance(data, list) else data.get("findings", [])
-            return rank_findings(raw)
-    return None
+            return rank_findings(raw), fpath
+    return None, None
 
 def find_report_by_rank(output_dir, rank):
     """Resolve --rank N to the same finding morning-review.py shows at rank
@@ -95,10 +98,10 @@ def find_report_by_rank(output_dir, rank):
     if not all_reports:
         return None, None
 
-    findings = _load_findings_file(output_dir)
+    findings, findings_path = _load_findings_file(output_dir)
     if findings:
         if rank <= len(findings):
-            report_paths = assign_reports(findings, output_dir)
+            report_paths = assign_reports(findings, output_dir, findings_path)
             return report_paths[rank - 1], findings[rank - 1]
         return None, None
 

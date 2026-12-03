@@ -56,13 +56,16 @@ def load_findings(output_dir):
     # includes poc_status/poc_confirmed) or, if PoC wasn't run yet,
     # triaged_findings.json (phase_scan). Mirror orchestrator.py's
     # phase_report fallback order so morning-review sees what actually ran.
+    # The path is also returned so assign_reports() can ignore reports from
+    # before this run (reports/ is never cleared between nightly runs).
     for name in ("poc_results.json", "triaged_findings.json", "raw_findings.json"):
         fpath = output_dir / name
         if fpath.exists():
             with open(fpath) as f:
                 data = json.load(f)
-            return data if isinstance(data, list) else data.get("findings", [])
-    return []
+            raw = data if isinstance(data, list) else data.get("findings", [])
+            return raw, fpath
+    return [], None
 
 def print_header(output_dir, findings):
     total = len(findings)
@@ -140,7 +143,7 @@ def main():
         print(f"Output directory not found: {output_dir}", file=sys.stderr)
         sys.exit(1)
 
-    raw = load_findings(output_dir)
+    raw, findings_path = load_findings(output_dir)
     if not raw:
         print(f"\n  No poc_results.json/triaged_findings.json/raw_findings.json in {output_dir}. "
               f"Did the orchestrator run?\n")
@@ -151,7 +154,7 @@ def main():
     print_header(output_dir, findings)
 
     show = findings if args.all else findings[: args.top]
-    report_paths = assign_reports(show, output_dir)
+    report_paths = assign_reports(show, output_dir, findings_path)
     for i, (f, rpath) in enumerate(zip(show, report_paths), 1):
         print_finding(i, f, rpath)
         f["_rank"] = i  # tag for polish-report
