@@ -38,6 +38,7 @@ Env vars:
 import argparse
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -92,6 +93,16 @@ _BUILTIN_PARAMS = [
     "dest", "host", "domain", "server", "proxy", "src", "ref", "forward", "data",
     "input", "template", "view", "lang", "debug", "test", "admin", "mode",
 ]
+
+# ffuf time-budget tuning (F-3089 round 4). ffuf only writes its -o result
+# file on a clean exit, so a wordlist that would take longer than the
+# subprocess timeout to run at the configured (polite) rate must never be
+# cut off by that subprocess timeout — it has to be bounded by ffuf's own
+# -maxtime instead, which lets ffuf exit cleanly and keep partial results.
+_FFUF_CALIBRATION_REQS = 10     # extra requests ffuf's -ac baseline probes send
+_FFUF_TIME_MARGIN = 5           # safety margin (seconds) added to the estimate
+_FFUF_DEFAULT_MAX_SECONDS = 600  # per-URL cap when scan.ffuf_max_seconds is absent/invalid
+_FFUF_EXIT_GRACE = 30           # subprocess timeout headroom above -maxtime
 
 # Regex patterns for secrets in JS files
 _JS_SECRET_PATTERNS = {
@@ -350,10 +361,12 @@ def ffuf_params(url: str, wordlist_path: Optional[str], output_dir: Path, log: l
     # Use provided wordlist or write built-in params to a temp file
     if wordlist_path and Path(wordlist_path).exists():
         wl = wordlist_path
+        wl_len = sum(1 for line in Path(wl).read_text().splitlines() if line.strip())
     else:
         wl_path = output_dir / "builtin_params.txt"
         wl_path.write_text("\n".join(_BUILTIN_PARAMS))
         wl = str(wl_path)
+        wl_len = len(_BUILTIN_PARAMS)
 
     ffuf_out = output_dir / "ffuf_result.json"
     # Fresh output file per call — ffuf_out is only written on success, so a
@@ -369,6 +382,24 @@ def ffuf_params(url: str, wordlist_path: Optional[str], output_dir: Path, log: l
     rate_int = max(1, int(rate))
     threads = max(1, min(10, rate_int))
 
+    # Time-bound ffuf with its own -maxtime instead of relying on the
+    # subprocess timeout to cut it off: ffuf writes -o only on a clean exit,
+    # so a hard kill from outside discards every result for the whole run.
+    # -maxtime makes ffuf stop itself and persist whatever it collected.
+    cap = scope.get("scan", {}).get("ffuf_max_seconds", _FFUF_DEFAULT_MAX_SECONDS)
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap <= 0:
+        cap = _FFUF_DEFAULT_MAX_SECONDS
+    needed = math.ceil((wl_len + _FFUF_CALIBRATION_REQS) / rate_int) + _FFUF_TIME_MARGIN
+    maxtime = max(10, min(needed, cap))
+    if needed > cap:
+        covered = max(0, (cap * rate_int) - _FFUF_CALIBRATION_REQS)
+        log.warning(
+            "ffuf time budget: %d wordlist entries requested but only ~%d fit "
+            "in the %ds cap at %d req/s — results for %s will be partial. "
+            "Raise scan.ffuf_max_seconds or use a shorter ffuf_wordlist.",
+            wl_len, covered, cap, rate_int, url,
+        )
+
     out = run_tool([
         "ffuf", "-u", fuzz_url, "-w", wl,
         "-mc", "200,201,301,302,403",
@@ -379,8 +410,9 @@ def ffuf_params(url: str, wordlist_path: Optional[str], output_dir: Path, log: l
         "-json", "-o", str(ffuf_out),
         "-t", str(threads),      # thread count capped to the configured rate — polite
         "-rate", str(rate_int),  # honor scope.rate_limit.requests_per_second (default 5)
+        "-maxtime", str(maxtime),  # ffuf stops itself and keeps partial results
         "-s",         # silent
-    ], timeout=120, log=log)
+    ], timeout=maxtime + _FFUF_EXIT_GRACE, log=log)
 
     discovered: list[str] = []
     if ffuf_out.exists():

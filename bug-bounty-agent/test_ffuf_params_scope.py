@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import orchestrator  # noqa: E402
@@ -58,6 +59,22 @@ def _install_failing_ffuf(bin_dir: Path) -> None:
     simulating a dead host / timeout / DNS error on a later URL."""
     fake_ffuf = bin_dir / "ffuf"
     fake_ffuf.write_text("#!/bin/sh\nexit 1\n")
+    fake_ffuf.chmod(fake_ffuf.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _install_maxtime_aware_ffuf(bin_dir: Path, result_json: Path) -> None:
+    """Write a stub `ffuf` that only writes the -o result file (with one
+    discovered param) when actually invoked with -maxtime in its argv —
+    proof that a partial ffuf_result.json (the only kind ffuf produces when
+    -maxtime cuts a run short) is still parsed correctly."""
+    fake_ffuf = bin_dir / "ffuf"
+    fake_ffuf.write_text(
+        "#!/bin/sh\n"
+        "case \"$*\" in\n"
+        f"  *-maxtime*) echo '{{\"results\": [{{\"input\": {{\"FUZZ\": \"debug\"}}}}]}}' > \"{result_json}\" ;;\n"
+        "esac\n"
+        "exit 0\n"
+    )
     fake_ffuf.chmod(fake_ffuf.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
 
 
@@ -199,6 +216,117 @@ class FfufParamsStaleResultTest(unittest.TestCase):
         )
         self.assertEqual(found_b, [])
         self.assertFalse(result_json.exists())
+
+
+class FfufParamsTimeBudgetTest(unittest.TestCase):
+    """Regression for the adversary's F-3089 round-3 follow-up: ffuf ran
+    under a hard timeout=120 subprocess kill while honoring the configured
+    (often much lower than 30/s) rate_limit, so any wordlist over ~600
+    entries always timed out and ffuf_params() returned [] — the same
+    "always returns no params" symptom the item was filed for, plus wasted
+    requests sent to the target. ffuf must instead be bounded by its own
+    -maxtime (scaled to wordlist/rate, capped by scan.ffuf_max_seconds) so
+    it exits cleanly and keeps partial results."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.output_dir = Path(self._tmp.name) / "output"
+        self.output_dir.mkdir()
+        self.captured = {}
+
+        def fake_run_tool(cmd, timeout=600, log=None):
+            self.captured["cmd"] = [str(c) for c in cmd]
+            self.captured["timeout"] = timeout
+            return ""
+
+        patcher_run_tool = mock.patch.object(orchestrator, "run_tool", side_effect=fake_run_tool)
+        patcher_run_tool.start()
+        self.addCleanup(patcher_run_tool.stop)
+        patcher_tool_available = mock.patch.object(orchestrator, "tool_available", return_value=True)
+        patcher_tool_available.start()
+        self.addCleanup(patcher_tool_available.stop)
+
+    def _maxtime(self):
+        argv = self.captured["cmd"]
+        return int(argv[argv.index("-maxtime") + 1])
+
+    def test_maxtime_in_argv_and_below_subprocess_timeout(self):
+        scope = {"in_scope": {"domains": ["example.com"]}, "rate_limit": {"requests_per_second": 5}}
+        orchestrator.ffuf_params("https://example.com/x", None, self.output_dir, _LOG, scope)
+        self.assertIn("-maxtime", self.captured["cmd"])
+        self.assertLess(self._maxtime(), self.captured["timeout"])
+
+    def test_builtin_wordlist_maxtime_well_below_cap(self):
+        scope = {"in_scope": {"domains": ["example.com"]}, "rate_limit": {"requests_per_second": 5}}
+        orchestrator.ffuf_params("https://example.com/x", None, self.output_dir, _LOG, scope)
+        self.assertLess(self._maxtime(), orchestrator._FFUF_DEFAULT_MAX_SECONDS)
+
+    def test_large_wordlist_hits_cap_and_warns_partial(self):
+        wordlist = Path(self._tmp.name) / "big_wordlist.txt"
+        wordlist.write_text("\n".join(f"param{i}" for i in range(6400)))
+        scope = {"in_scope": {"domains": ["example.com"]}, "rate_limit": {"requests_per_second": 5}}
+        with self.assertLogs(_LOG.name, level="WARNING") as logs:
+            orchestrator.ffuf_params(
+                "https://example.com/x", str(wordlist), self.output_dir, _LOG, scope
+            )
+        self.assertEqual(self._maxtime(), orchestrator._FFUF_DEFAULT_MAX_SECONDS)
+        self.assertEqual(
+            self.captured["timeout"],
+            orchestrator._FFUF_DEFAULT_MAX_SECONDS + orchestrator._FFUF_EXIT_GRACE,
+        )
+        self.assertTrue(any("partial" in message for message in logs.output))
+
+    def test_ffuf_max_seconds_override_is_honoured(self):
+        scope = {
+            "in_scope": {"domains": ["example.com"]},
+            "rate_limit": {"requests_per_second": 5},
+            "scan": {"ffuf_max_seconds": 30},
+        }
+        wordlist = Path(self._tmp.name) / "big_wordlist.txt"
+        wordlist.write_text("\n".join(f"param{i}" for i in range(6400)))
+        orchestrator.ffuf_params("https://example.com/x", str(wordlist), self.output_dir, _LOG, scope)
+        self.assertEqual(self._maxtime(), 30)
+        self.assertEqual(self.captured["timeout"], 30 + orchestrator._FFUF_EXIT_GRACE)
+
+    def test_invalid_ffuf_max_seconds_falls_back_to_default(self):
+        wordlist = Path(self._tmp.name) / "big_wordlist.txt"
+        wordlist.write_text("\n".join(f"param{i}" for i in range(6400)))
+        for bad_value in (0, -5, "abc"):
+            with self.subTest(bad_value=bad_value):
+                scope = {
+                    "in_scope": {"domains": ["example.com"]},
+                    "rate_limit": {"requests_per_second": 5},
+                    "scan": {"ffuf_max_seconds": bad_value},
+                }
+                orchestrator.ffuf_params(
+                    "https://example.com/x", str(wordlist), self.output_dir, _LOG, scope
+                )
+                self.assertEqual(self._maxtime(), orchestrator._FFUF_DEFAULT_MAX_SECONDS)
+
+
+class FfufParamsPartialResultTest(unittest.TestCase):
+    """A ffuf run cut short by -maxtime still exits 0 and writes whatever it
+    found so far — that partial ffuf_result.json must be parsed like a
+    complete one, not discarded."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.output_dir = Path(self._tmp.name) / "output"
+        self.output_dir.mkdir()
+        self.bin_dir = Path(self._tmp.name) / "bin"
+        self.bin_dir.mkdir()
+        _install_maxtime_aware_ffuf(self.bin_dir, self.output_dir / "ffuf_result.json")
+
+        self._old_path = os.environ["PATH"]
+        os.environ["PATH"] = str(self.bin_dir) + os.pathsep + self._old_path
+        self.addCleanup(lambda: os.environ.update(PATH=self._old_path))
+
+    def test_partial_output_is_parsed(self):
+        scope = {"in_scope": {"domains": ["example.com"]}, "rate_limit": {"requests_per_second": 5}}
+        result = orchestrator.ffuf_params("https://example.com/x", None, self.output_dir, _LOG, scope)
+        self.assertEqual(result, ["debug"])
 
 
 if __name__ == "__main__":
