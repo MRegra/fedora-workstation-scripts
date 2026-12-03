@@ -62,14 +62,20 @@ def _report_path(output_dir, finding_id):
     return None
 
 def load_findings(output_dir):
-    fpath = output_dir / "findings.json"
-    if not fpath.exists():
-        return []
-    with open(fpath) as f:
-        data = json.load(f)
-    if isinstance(data, list):
-        return data
-    return data.get("findings", [])
+    # orchestrator.py never writes a consolidated findings.json. Each phase
+    # writes its own file: poc_results.json (phase_poc, most complete —
+    # includes poc_status/poc_confirmed) or, if PoC wasn't run yet,
+    # triaged_findings.json (phase_scan). Mirror orchestrator.py's
+    # phase_report fallback order so morning-review sees what actually ran.
+    for name in ("poc_results.json", "triaged_findings.json", "raw_findings.json"):
+        fpath = output_dir / name
+        if fpath.exists():
+            with open(fpath) as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                return data
+            return data.get("findings", [])
+    return []
 
 def deduplicate(findings):
     seen = set()
@@ -162,7 +168,8 @@ def main():
 
     raw = load_findings(output_dir)
     if not raw:
-        print(f"\n  No findings.json in {output_dir}. Did the orchestrator run?\n")
+        print(f"\n  No poc_results.json/triaged_findings.json/raw_findings.json in {output_dir}. "
+              f"Did the orchestrator run?\n")
         sys.exit(0)
 
     findings = deduplicate(raw)

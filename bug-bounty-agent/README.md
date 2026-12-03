@@ -161,7 +161,7 @@ python3 orchestrator.py --scope scope.yaml --phases browser poc report
 ```bash
 ls output/
 cat output/reports/*.md
-cat output/findings.json | python3 -m json.tool | less
+cat output/poc_results.json | python3 -m json.tool | less
 ```
 
 ### Push notification when done (via ntfy.sh)
@@ -176,9 +176,9 @@ phone and subscribe to the topic.
 | Phase | Output |
 |---|---|
 | `recon` | `subdomains.txt`, `live_hosts.txt`, `urls.txt`, `js_files.txt`, screenshots |
-| `scan` | `nuclei_findings.json`, `nmap_open_ports.txt`, `header_injection.json`, `js_secrets.json` |
+| `scan` | `nuclei_findings.json`, `nmap_open_ports.txt`, `header_injection.json`, `js_secrets.json`, `raw_findings.json`, `triaged_findings.json` |
 | `browser` | `browser_findings.json`, screenshots per tested host |
-| `poc` | `poc/` directory — HTTP request files, dalfox output, sqlmap banner, interactsh callbacks |
+| `poc` | `poc/` directory — HTTP request files, dalfox output, sqlmap banner, interactsh callbacks; `poc_results.json` |
 | `report` | `reports/*.md` per finding, `chain_analysis.md` for multi-step attacks |
 
 ---

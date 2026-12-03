@@ -56,8 +56,19 @@ PLATFORM_SYSTEMS = {
     "bugcrowd": BUGCROWD_SYSTEM,
 }
 
+def _load_findings_file(output_dir):
+    """Mirror orchestrator.py's phase_report fallback: it never writes a
+    consolidated findings.json, only poc_results.json (phase_poc) or
+    triaged_findings.json (phase_scan, if PoC hasn't run yet)."""
+    for name in ("poc_results.json", "triaged_findings.json", "raw_findings.json"):
+        fpath = output_dir / name
+        if fpath.exists():
+            with open(fpath) as f:
+                data = json.load(f)
+            return data if isinstance(data, list) else data.get("findings", [])
+    return None
+
 def find_report_by_rank(output_dir, rank):
-    findings_path = output_dir / "findings.json"
     reports_dir = output_dir / "reports"
 
     if not reports_dir.exists():
@@ -67,10 +78,8 @@ def find_report_by_rank(output_dir, rank):
     if not all_reports:
         return None, None
 
-    if findings_path.exists():
-        with open(findings_path) as f:
-            data = json.load(f)
-        findings = data if isinstance(data, list) else data.get("findings", [])
+    findings = _load_findings_file(output_dir)
+    if findings is not None:
         findings.sort(key=lambda x: (
             {"critical": 4, "high": 3, "medium": 2, "low": 1}.get(x.get("severity","").lower(), 0)
         ), reverse=True)
