@@ -645,6 +645,7 @@ async def run_browser_session(
             # Build assistant message and execute tools
             messages.append({"role": "assistant", "content": resp.content})
             tool_results = []
+            session_done = False
 
             for tc in tool_calls:
                 log.debug("[%d] %s(%s)", step, tc.name, json.dumps(tc.input)[:100])
@@ -666,6 +667,12 @@ async def run_browser_session(
 
                 if tc.name == "done":
                     log.info("Browser agent: %s", result.get("summary", "")[:200])
+                    tool_results.append({
+                        "type": "tool_result",
+                        "tool_use_id": tc.id,
+                        "content": json.dumps(result)[:3000],
+                    })
+                    session_done = True
                     break
 
                 # Convert screenshots to vision content
@@ -688,10 +695,10 @@ async def run_browser_session(
                         "content": json.dumps(result)[:3000],
                     })
 
-                if tc.name == "done":
-                    break
-
             messages.append({"role": "user", "content": tool_results})
+
+            if session_done:
+                break
 
             # Trim message history to avoid massive context (keep first + last 16)
             if len(messages) > 20:
