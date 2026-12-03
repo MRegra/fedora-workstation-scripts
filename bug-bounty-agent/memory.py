@@ -208,16 +208,24 @@ def _migrate(data: dict) -> dict:
 
 def _heuristic_update(memory: dict, state: dict) -> dict:
     """Extract obvious facts from state without calling Claude."""
-    findings = state.get("all_findings", [])
+    # orchestrator.py stores scan results under "triaged_findings" (set in
+    # phase_scan/phase_poc) — it never produces an "all_findings" key on
+    # `state` (that name is a local variable inside phase_scan). Each finding
+    # dict uses "host" as its endpoint field (nuclei/nmap/ffuf/header-injection
+    # findings all agree on this — see orchestrator.py's own
+    # `f.get("host", f.get("url", ""))` scope check), so fall back to "url"
+    # the same way.
+    findings = state.get("triaged_findings", [])
     for f in findings:
-        ep = f.get("url", "")
+        ep = f.get("host", f.get("url", ""))
         if ep and ep not in memory.get("known_endpoints", []):
             memory.setdefault("known_endpoints", []).append(ep)
 
-    tech = state.get("technologies", [])
-    for t in tech:
-        if t not in memory.get("tech_stack", []):
-            memory.setdefault("tech_stack", []).append(t)
+    # NOTE: orchestrator.py has no tech-stack detection phase today, so there
+    # is no state key to source "tech_stack" from here. The schema field is
+    # kept (see DEFAULT_MEMORY/format_context) because _claude_update can
+    # still populate it from Claude's own reading of the findings; wiring up
+    # real detection in orchestrator.py is a separate feature.
 
     memory.setdefault("known_endpoints", [])
     memory["known_endpoints"] = memory["known_endpoints"][-500:]  # cap at 500
@@ -231,8 +239,10 @@ def _claude_update(
     client,
     log: Optional[logging.Logger],
 ) -> dict:
-    findings_summary = json.dumps(state.get("all_findings", [])[:50], indent=2)[:6000]
-    tech = json.dumps(state.get("technologies", []))
+    # See _heuristic_update: orchestrator.py's state dict never has
+    # "all_findings" or "technologies" keys — real scan results live under
+    # "triaged_findings".
+    findings_summary = json.dumps(state.get("triaged_findings", [])[:50], indent=2)[:6000]
     endpoints = json.dumps(state.get("discovered_urls", [])[:100])
     current_memory_summary = json.dumps({
         k: v for k, v in memory.items()
@@ -250,15 +260,12 @@ This run's findings (up to 50):
 Discovered endpoints this run:
 {endpoints}
 
-Detected technologies:
-{tech}
-
 Extract the following and return as JSON (only the JSON, no prose):
 {{
   "new_lessons": ["list of 1-sentence lessons learned this run — rate limits hit, auth oddities, interesting patterns, what was a dead end"],
   "new_endpoints": ["interesting new endpoints NOT already in known_endpoints"],
   "new_avoid": ["endpoints/patterns confirmed heavily duped or OOS — infer from findings marked as duplicate or already-known"],
-  "tech_stack_additions": ["new technologies detected"],
+  "tech_stack_additions": ["technologies you can infer from the findings/endpoints above (server headers, frameworks, CMS fingerprints, etc.) — [] if none are evident"],
   "custom_wordlist_additions": ["parameter names or path segments that found vulnerabilities"],
   "auth_notes": ["new observations about auth behavior, token expiry, session handling"],
   "rate_limit_observations": {{"endpoint_pattern": "observed_limit"}}
