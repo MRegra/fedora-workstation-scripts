@@ -8,11 +8,15 @@ Usage:
   python3 polish-report.py --dir ./output --rank 2 --platform bugcrowd --out ~/Desktop/submit.md
 """
 
-import anthropic
 import argparse
 import json
 import sys
 from pathlib import Path
+
+# anthropic is only needed by polish() (the actual LLM call). It is imported
+# lazily there so that find_report_by_rank()/_load_findings_file() and other
+# pure file-handling helpers can be used (e.g. by tests) without requiring
+# the anthropic package to be installed.
 
 MODEL = "claude-opus-4-8"
 
@@ -118,6 +122,8 @@ def load_context(output_dir, finding):
     return "\n\n".join(context_parts)
 
 def polish(draft_text, context, platform, finding=None):
+    import anthropic
+
     api_key = __import__("os").environ.get("ANTHROPIC_API_KEY")
     if not api_key:
         print("ERROR: ANTHROPIC_API_KEY not set.", file=sys.stderr)
