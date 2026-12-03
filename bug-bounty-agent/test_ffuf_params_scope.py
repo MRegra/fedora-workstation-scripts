@@ -168,6 +168,11 @@ class FfufParamsRateLimitTest(unittest.TestCase):
         rate = argv[argv.index("-rate") + 1]
         self.assertEqual(int(rate), float(rate))  # no decimal point, parses as int
         self.assertGreaterEqual(int(rate), 1)
+        # ...and the configured 0.5 req/s must not be exceeded: one thread
+        # with a >= 2s per-request delay, not -rate 1 (double the allowance).
+        self.assertEqual(argv[argv.index("-t") + 1], "1")
+        self.assertIn("-p", argv)
+        self.assertGreaterEqual(float(argv[argv.index("-p") + 1]), 2.0)
 
     def test_invokes_ffuf_with_auto_calibration(self):
         # Without -ac, a page that ignores unknown query parameters returns

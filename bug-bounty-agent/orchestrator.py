@@ -395,6 +395,16 @@ def ffuf_params(url: str, wordlist_path: Optional[str], output_dir: Path, log: l
     # otherwise make ffuf exit on a parse error and silently discover nothing.
     rate_int = max(1, int(rate))
     threads = max(1, min(10, rate_int))
+    # ...but rounding a sub-1 rate (e.g. 0.5) up to -rate 1 would send double
+    # the program's allowed request rate. Enforce it instead with a single
+    # thread and a per-request delay (-p, seconds, rounded up so the effective
+    # rate never exceeds the configured one).
+    eff_rate = float(rate_int)
+    delay_args: list[str] = []
+    if 0 < rate < 1:
+        threads = 1
+        eff_rate = float(rate)
+        delay_args = ["-p", f"{math.ceil(100 / rate) / 100:.2f}"]
 
     # Time-bound ffuf with its own -maxtime instead of relying on the
     # subprocess timeout to cut it off: ffuf writes -o only on a clean exit,
@@ -403,15 +413,15 @@ def ffuf_params(url: str, wordlist_path: Optional[str], output_dir: Path, log: l
     cap = scope.get("scan", {}).get("ffuf_max_seconds", _FFUF_DEFAULT_MAX_SECONDS)
     if not isinstance(cap, int) or isinstance(cap, bool) or cap <= 0:
         cap = _FFUF_DEFAULT_MAX_SECONDS
-    needed = math.ceil((wl_len + _FFUF_CALIBRATION_REQS) / rate_int) + _FFUF_TIME_MARGIN
+    needed = math.ceil((wl_len + _FFUF_CALIBRATION_REQS) / eff_rate) + _FFUF_TIME_MARGIN
     maxtime = max(10, min(needed, cap))
     if needed > cap:
-        covered = max(0, (cap * rate_int) - _FFUF_CALIBRATION_REQS)
+        covered = max(0, int(cap * eff_rate) - _FFUF_CALIBRATION_REQS)
         log.warning(
             "ffuf time budget: %d wordlist entries requested but only ~%d fit "
-            "in the %ds cap at %d req/s — results for %s will be partial. "
+            "in the %ds cap at %g req/s — results for %s will be partial. "
             "Raise scan.ffuf_max_seconds or use a shorter ffuf_wordlist.",
-            wl_len, covered, cap, rate_int, url,
+            wl_len, covered, cap, eff_rate, url,
         )
 
     out = run_tool([
@@ -424,6 +434,7 @@ def ffuf_params(url: str, wordlist_path: Optional[str], output_dir: Path, log: l
         "-json", "-o", str(ffuf_out),
         "-t", str(threads),      # thread count capped to the configured rate — polite
         "-rate", str(rate_int),  # honor scope.rate_limit.requests_per_second (default 5)
+        *delay_args,             # sub-1 req/s: per-request delay on one thread
         "-maxtime", str(maxtime),  # ffuf stops itself and keeps partial results
         "-s",         # silent
     ], timeout=maxtime + _FFUF_EXIT_GRACE, log=log)
