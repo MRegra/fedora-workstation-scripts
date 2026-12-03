@@ -117,6 +117,11 @@ scripts. The CI safety net (`smoke` job in `.github/workflows/ci.yml`) is:
   orchestrator.py's real shapes and asserts morning-review.py shows all 5
   findings with the critical one ranked first and `polish-report.py`'s
   `find_report_by_rank()` resolves to that same finding's own report.
+  `finding_shapes.assign_reports()` matches a draft report to a finding by
+  hashing identity fields out of the finding JSON every report already
+  embeds as its last `## Raw Finding` block — see
+  `docs/adr/0003-match-draft-reports-by-finding-identity.md` for why a
+  filename slug can't be the match key.
 
 `shellcheck` and `gitleaks` run on every push/PR via CI (see above). The
 Python side (`bug-bounty-agent/`, `local-ai-agent/`) has no automated tests or

@@ -171,6 +171,39 @@ phone and subscribe to the topic.
 
 ---
 
+## Morning Review & Polish Report
+
+```bash
+python3 morning-review.py --dir output/ --platform intigriti
+python3 polish-report.py --dir output/ --rank 1 --platform intigriti
+```
+
+Both tools read whichever of `poc_results.json`, `triaged_findings.json` or
+`raw_findings.json` exists (in that order — there is no single consolidated
+`output/findings.json`), normalize every finding shape `orchestrator.py`
+actually writes, and rank them the same way, so `morning-review.py`'s rank N
+and `polish-report.py --rank N` always mean the same finding.
+
+**How a draft report is matched to a finding:** every report `orchestrator.py`
+writes ends with a `## Raw Finding` block containing the exact finding JSON
+it was written for. A finding's draft is the report whose embedded finding
+has the same identity (`finding_shapes.finding_key()` — full display name,
+template id, type and target; see
+[`docs/adr/0003-match-draft-reports-by-finding-identity.md`](../docs/adr/0003-match-draft-reports-by-finding-identity.md)).
+Report filenames (`{ts}-{slug}.md`) are cosmetic only and are never used to
+decide the match.
+
+- A finding with no report from the current run shows **"no draft report
+  found"** — the tools never fall back to another finding's report or to the
+  `{ts}-CHAIN-ANALYSIS.md` summary.
+- `output/reports/` accumulates across nightly runs and is never cleared.
+  Old reports are kept on disk but are ignored once they predate the
+  `poc_results.json`/`triaged_findings.json`/`raw_findings.json` file being
+  read, so last night's report for a different host can never be mistaken
+  for tonight's.
+
+---
+
 ## What Each Phase Produces
 
 | Phase | Output |
