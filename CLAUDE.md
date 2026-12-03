@@ -14,7 +14,8 @@ local-ai-agent/      — MCP server exposing a local Ollama LLM to Claude Code
 bug-bounty-agent/    — overnight AI pipeline: recon → scan → browser → PoC → report (see bug-bounty-agent/README.md)
 scripts/             — CI support: test-smoke.sh (F-0024 regression guard) and its self-test,
                        test-health-check-gate.sh + test-gate-reachable.sh (F-2585 regression
-                       guards), test-fedora-maintenance-daily.sh (F-2584), test-dry-run.sh (F-2583)
+                       guards), test-fedora-maintenance-daily.sh (F-2584), test-dry-run.sh (F-2583),
+                       test-morning-review-findings.sh (F-3087)
 docs/adr/            — Architecture Decision Records
 renovate/default.json — shared Renovate preset other repos extend (see ADR 0002); Renovate itself is not enabled on this repo
 .github/workflows/   — CI (ci.yml)
@@ -101,6 +102,12 @@ scripts. The CI safety net (`smoke` job in `.github/workflows/ci.yml`) is:
   `AUTO_INSTALL=1` is set).
 - `scripts/test-dry-run.sh` (regression guard for F-2583: `--dry-run` must
   never invoke a mutating dnf/flatpak/fwupdmgr/system-upgrade command).
+- `scripts/test-morning-review-findings.sh` (regression guard for F-3087:
+  `bug-bounty-agent/morning-review.py` and `polish-report.py` must read the
+  files `orchestrator.py` actually writes — `poc_results.json` /
+  `triaged_findings.json` / `raw_findings.json` — not the stale,
+  never-written `output/findings.json`; builds a fixture `output/` dir and
+  asserts both tools load the fixture finding instead of reporting none).
 
 `shellcheck` and `gitleaks` run on every push/PR via CI (see above). The
 Python side (`bug-bounty-agent/`, `local-ai-agent/`) has no automated tests or
