@@ -8,11 +8,23 @@ Usage:
   python3 polish-report.py --dir ./output --rank 2 --platform bugcrowd --out ~/Desktop/submit.md
 """
 
-import anthropic
 import argparse
 import json
 import sys
 from pathlib import Path
+
+# python3 -I (isolated mode, used by the test suite and recommended for
+# running untrusted scripts) drops the script's own directory from
+# sys.path, so the sibling import below would otherwise fail with
+# ModuleNotFoundError. Add it back explicitly.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from finding_shapes import assign_reports, load_findings_file, rank_findings
+
+# anthropic is only needed by polish() (the actual LLM call). It is imported
+# lazily there so that find_report_by_rank()/_load_findings_file() and other
+# pure file-handling helpers can be used (e.g. by tests) without requiring
+# the anthropic package to be installed.
 
 MODEL = "claude-opus-4-8"
 
@@ -56,8 +68,21 @@ PLATFORM_SYSTEMS = {
     "bugcrowd": BUGCROWD_SYSTEM,
 }
 
+def _load_findings_file(output_dir):
+    """Ranked findings from the file finding_shapes.load_findings_file()
+    picks (orchestrator.py never writes a consolidated findings.json), plus
+    the path read, so assign_reports() can ignore reports from before this
+    run (reports/ is never cleared between nightly runs)."""
+    raw, fpath = load_findings_file(output_dir)
+    if fpath is None:
+        return None, None
+    return rank_findings(raw), fpath
+
 def find_report_by_rank(output_dir, rank):
-    findings_path = output_dir / "findings.json"
+    """Resolve --rank N to the same finding morning-review.py shows at rank
+    N (same score() ordering) and its matched report, using assign_reports()
+    so distinct findings don't all collapse onto the same (alphabetically
+    first) report."""
     reports_dir = output_dir / "reports"
 
     if not reports_dir.exists():
@@ -67,20 +92,12 @@ def find_report_by_rank(output_dir, rank):
     if not all_reports:
         return None, None
 
-    if findings_path.exists():
-        with open(findings_path) as f:
-            data = json.load(f)
-        findings = data if isinstance(data, list) else data.get("findings", [])
-        findings.sort(key=lambda x: (
-            {"critical": 4, "high": 3, "medium": 2, "low": 1}.get(x.get("severity","").lower(), 0)
-        ), reverse=True)
-
+    findings, findings_path = _load_findings_file(output_dir)
+    if findings:
         if rank <= len(findings):
-            finding = findings[rank - 1]
-            fid = str(finding.get("id", ""))
-            matches = list(reports_dir.glob(f"*{fid}*.md")) if fid else []
-            if matches:
-                return matches[0], finding
+            report_paths = assign_reports(findings, output_dir, findings_path)
+            return report_paths[rank - 1], findings[rank - 1]
+        return None, None
 
     if rank <= len(all_reports):
         return all_reports[rank - 1], None
@@ -93,6 +110,11 @@ def load_context(output_dir, finding):
     if finding:
         poc = finding.get("poc_evidence", "")
         if poc:
+            # orchestrator.py's PoC helpers store poc_evidence as a dict
+            # (CORS/redirect/secret) or a list (XSS/SQLi/SSRF), not only a
+            # string — slicing a dict raises, so serialize non-strings first.
+            if not isinstance(poc, str):
+                poc = json.dumps(poc, indent=2, default=str)
             context_parts.append(f"PoC evidence from automated testing:\n{poc[:2000]}")
         evidence = finding.get("evidence", [])
         if evidence:
@@ -109,6 +131,8 @@ def load_context(output_dir, finding):
     return "\n\n".join(context_parts)
 
 def polish(draft_text, context, platform, finding=None):
+    import anthropic
+
     api_key = __import__("os").environ.get("ANTHROPIC_API_KEY")
     if not api_key:
         print("ERROR: ANTHROPIC_API_KEY not set.", file=sys.stderr)

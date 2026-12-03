@@ -161,7 +161,7 @@ python3 orchestrator.py --scope scope.yaml --phases browser poc report
 ```bash
 ls output/
 cat output/reports/*.md
-cat output/findings.json | python3 -m json.tool | less
+cat output/poc_results.json | python3 -m json.tool | less
 ```
 
 ### Push notification when done (via ntfy.sh)
@@ -171,15 +171,49 @@ phone and subscribe to the topic.
 
 ---
 
+## Morning Review & Polish Report
+
+```bash
+python3 morning-review.py --dir output/ --platform intigriti
+python3 polish-report.py --dir output/ --rank 1 --platform intigriti
+```
+
+Both tools read whichever of `poc_results.json`, `triaged_findings.json` or
+`raw_findings.json` exists (in that order — there is no single consolidated
+`output/findings.json`; a `poc_results.json` older than
+`triaged_findings.json` is skipped as left over from a previous run), normalize every finding shape `orchestrator.py`
+actually writes, and rank them the same way, so `morning-review.py`'s rank N
+and `polish-report.py --rank N` always mean the same finding.
+
+**How a draft report is matched to a finding:** every report `orchestrator.py`
+writes ends with a `## Raw Finding` block containing the exact finding JSON
+it was written for. A finding's draft is the report whose embedded finding
+has the same identity (`finding_shapes.finding_key()` — full display name,
+template id, type and target; see
+[`docs/adr/0003-match-draft-reports-by-finding-identity.md`](../docs/adr/0003-match-draft-reports-by-finding-identity.md)).
+Report filenames (`{ts}-{slug}.md`) are cosmetic only and are never used to
+decide the match.
+
+- A finding with no report from the current run shows **"no draft report
+  found"** — the tools never fall back to another finding's report or to the
+  `{ts}-CHAIN-ANALYSIS.md` summary.
+- `output/reports/` accumulates across nightly runs and is never cleared.
+  Old reports are kept on disk but are ignored once they predate the
+  `poc_results.json`/`triaged_findings.json`/`raw_findings.json` file being
+  read, so last night's report for a different host can never be mistaken
+  for tonight's.
+
+---
+
 ## What Each Phase Produces
 
 | Phase | Output |
 |---|---|
 | `recon` | `subdomains.txt`, `live_hosts.txt`, `urls.txt`, `js_files.txt`, screenshots |
-| `scan` | `nuclei_findings.json`, `nmap_open_ports.txt`, `header_injection.json`, `js_secrets.json` |
+| `scan` | `nuclei_findings.json`, `nmap_open_ports.txt`, `header_injection.json`, `js_secrets.json`, `raw_findings.json`, `triaged_findings.json` |
 | `browser` | `browser_findings.json`, screenshots per tested host |
-| `poc` | `poc/` directory — HTTP request files, dalfox output, sqlmap banner, interactsh callbacks |
-| `report` | `reports/*.md` per finding, `chain_analysis.md` for multi-step attacks |
+| `poc` | `poc/` directory — HTTP request files, dalfox output, sqlmap banner, interactsh callbacks; `poc_results.json` |
+| `report` | `reports/*.md` per finding, `{ts}-CHAIN-ANALYSIS.md` for multi-step attacks |
 
 ---
 

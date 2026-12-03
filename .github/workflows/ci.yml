@@ -135,3 +135,5 @@ jobs:
         run: bash scripts/test-fedora-maintenance-daily.sh
       - name: Dry-run regression test (F-2583; no sudo/root needed)
         run: bash scripts/test-dry-run.sh
+      - name: Morning-review/polish-report findings-file regression test (F-3087; no sudo/root needed)
+        run: bash scripts/test-morning-review-findings.sh
