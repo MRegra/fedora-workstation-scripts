@@ -305,6 +305,60 @@ class FfufParamsTimeBudgetTest(unittest.TestCase):
                 self.assertEqual(self._maxtime(), orchestrator._FFUF_DEFAULT_MAX_SECONDS)
 
 
+class FfufParamsHostileWordlistTest(unittest.TestCase):
+    """Regression for the adversary's F-3089 round-4 follow-up: ffuf_params()
+    counted the wordlist with Path(wl).read_text(), which raises
+    UnicodeDecodeError on a wordlist containing a single non-UTF-8 byte (real
+    public wordlists have these) and IsADirectoryError when the configured
+    path is a directory. Both exceptions were uncaught and propagated out of
+    phase_scan, losing every nuclei/nmap finding already collected in memory.
+    Counting must be binary-safe, and a path that cannot be used as a
+    wordlist must fall back to the built-in list instead of crashing."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.output_dir = Path(self._tmp.name) / "output"
+        self.output_dir.mkdir()
+        self.captured = {}
+
+        def fake_run_tool(cmd, timeout=600, log=None):
+            self.captured["cmd"] = [str(c) for c in cmd]
+            self.captured["timeout"] = timeout
+            return ""
+
+        patcher_run_tool = mock.patch.object(orchestrator, "run_tool", side_effect=fake_run_tool)
+        patcher_run_tool.start()
+        self.addCleanup(patcher_run_tool.stop)
+        patcher_tool_available = mock.patch.object(orchestrator, "tool_available", return_value=True)
+        patcher_tool_available.start()
+        self.addCleanup(patcher_tool_available.stop)
+
+        self.scope = {"in_scope": {"domains": ["example.com"]}, "rate_limit": {"requests_per_second": 5}}
+
+    def test_non_utf8_byte_in_wordlist_does_not_crash(self):
+        wordlist = Path(self._tmp.name) / "wordlist.txt"
+        wordlist.write_bytes(b"id\ndebug\ncaf\xe9\npage\n")
+        result = orchestrator.ffuf_params(
+            "https://example.com/x", str(wordlist), self.output_dir, _LOG, self.scope
+        )
+        self.assertEqual(result, [])
+        # The original (hostile) wordlist was still used, not swapped for the
+        # built-in list -- ffuf itself reads non-UTF-8 bytes without trouble,
+        # only Python's text-mode read_text() choked on them.
+        argv = self.captured["cmd"]
+        self.assertEqual(argv[argv.index("-w") + 1], str(wordlist))
+
+    def test_wordlist_path_is_directory_falls_back_to_builtin(self):
+        result = orchestrator.ffuf_params(
+            "https://example.com/x", str(self.output_dir), self.output_dir, _LOG, self.scope
+        )
+        self.assertEqual(result, [])
+        argv = self.captured["cmd"]
+        self.assertEqual(argv[argv.index("-w") + 1], str(self.output_dir / "builtin_params.txt"))
+        self.assertTrue((self.output_dir / "builtin_params.txt").exists())
+
+
 class FfufParamsPartialResultTest(unittest.TestCase):
     """A ffuf run cut short by -maxtime still exits 0 and writes whatever it
     found so far — that partial ffuf_result.json must be parsed like a

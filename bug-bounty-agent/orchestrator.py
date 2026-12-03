@@ -358,11 +358,25 @@ def ffuf_params(url: str, wordlist_path: Optional[str], output_dir: Path, log: l
     if not is_in_scope(url, scope):
         return []
 
-    # Use provided wordlist or write built-in params to a temp file
-    if wordlist_path and Path(wordlist_path).exists():
-        wl = wordlist_path
-        wl_len = sum(1 for line in Path(wl).read_text().splitlines() if line.strip())
-    else:
+    # Use provided wordlist or write built-in params to a temp file.
+    # is_file() (not exists()) so a configured directory path falls through to
+    # the built-in list instead of failing open(); counting is done in binary
+    # mode so a wordlist with a stray non-UTF-8 byte (real public wordlists have
+    # these) doesn't raise UnicodeDecodeError — ffuf reads such files fine, only
+    # Python's text-mode read_text() choked on them.
+    wl: Optional[str] = None
+    wl_len = 0
+    if wordlist_path and Path(wordlist_path).is_file():
+        try:
+            with open(wordlist_path, "rb") as f:
+                wl_len = sum(1 for line in f if line.strip())
+            wl = wordlist_path
+        except OSError as exc:
+            log.warning(
+                "ffuf wordlist %s could not be read (%s) — falling back to the "
+                "built-in parameter list", wordlist_path, exc,
+            )
+    if wl is None:
         wl_path = output_dir / "builtin_params.txt"
         wl_path.write_text("\n".join(_BUILTIN_PARAMS))
         wl = str(wl_path)
