@@ -116,6 +116,11 @@ def load_context(output_dir, finding):
     if finding:
         poc = finding.get("poc_evidence", "")
         if poc:
+            # orchestrator.py's PoC helpers store poc_evidence as a dict
+            # (CORS/redirect/secret) or a list (XSS/SQLi/SSRF), not only a
+            # string — slicing a dict raises, so serialize non-strings first.
+            if not isinstance(poc, str):
+                poc = json.dumps(poc, indent=2, default=str)
             context_parts.append(f"PoC evidence from automated testing:\n{poc[:2000]}")
         evidence = finding.get("evidence", [])
         if evidence:

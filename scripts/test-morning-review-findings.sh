@@ -457,4 +457,24 @@ else
     bad "case E: a malformed report was assigned to a finding. Output:\n$e_rank1"
 fi
 
+# --- Case F: polish-report.py's load_context() must not crash on the dict
+#     poc_evidence orchestrator.py's CORS/redirect/secret PoC helpers write
+#     (slicing a dict raised before polish() was ever reached). ---
+f_out="$(cd "$AGENT_DIR" && python3 -c "
+import importlib.util, sys
+from pathlib import Path
+sys.path.insert(0, '.')
+spec = importlib.util.spec_from_file_location('polish_report', 'polish-report.py')
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+ctx = mod.load_context(Path('$WORK'), {'poc_status': 'confirmed',
+    'poc_evidence': {'ACAO': 'https://evil.example', 'ACAC': 'true'}})
+print('CTX_OK' if 'evil.example' in ctx else 'CTX_MISSING')
+" 2>&1)"
+if [[ "$f_out" == *CTX_OK* ]]; then
+    pass "case F: load_context() handles dict poc_evidence (CORS/redirect/secret PoC) without crashing"
+else
+    bad "case F: load_context() failed on dict poc_evidence. Output:\n$f_out"
+fi
+
 exit $status
