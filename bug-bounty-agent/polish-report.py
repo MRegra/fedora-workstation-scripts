@@ -13,7 +13,13 @@ import json
 import sys
 from pathlib import Path
 
-from finding_shapes import assign_reports, normalize_finding, score
+# python3 -I (isolated mode, used by the test suite and recommended for
+# running untrusted scripts) drops the script's own directory from
+# sys.path, so the sibling import below would otherwise fail with
+# ModuleNotFoundError. Add it back explicitly.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from finding_shapes import assign_reports, rank_findings
 
 # anthropic is only needed by polish() (the actual LLM call). It is imported
 # lazily there so that find_report_by_rank()/_load_findings_file() and other
@@ -72,7 +78,7 @@ def _load_findings_file(output_dir):
             with open(fpath) as f:
                 data = json.load(f)
             raw = data if isinstance(data, list) else data.get("findings", [])
-            return [normalize_finding(f) for f in raw]
+            return rank_findings(raw)
     return None
 
 def find_report_by_rank(output_dir, rank):
@@ -91,10 +97,10 @@ def find_report_by_rank(output_dir, rank):
 
     findings = _load_findings_file(output_dir)
     if findings:
-        findings.sort(key=score, reverse=True)
         if rank <= len(findings):
             report_paths = assign_reports(findings, output_dir)
             return report_paths[rank - 1], findings[rank - 1]
+        return None, None
 
     if rank <= len(all_reports):
         return all_reports[rank - 1], None

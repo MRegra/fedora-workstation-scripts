@@ -76,35 +76,67 @@ def score(f: dict) -> int:
     return base + poc + evidence + browser
 
 
+def deduplicate(findings: list) -> list:
+    """Drop exact repeats of the same finding.
+
+    Keyed on (id, url, severity) rather than (category, url, severity):
+    category is often just the first nuclei tag (e.g. "cve"), so two
+    distinct CVEs on the same endpoint share a category and would otherwise
+    collapse into one row. id is derived from the finding's own name
+    (slugify(display_name(...))), so distinct findings keep distinct keys
+    even when they share a category, url and severity.
+    """
+    seen = set()
+    out = []
+    for f in findings:
+        key = (f.get("id", ""), f.get("url", "")[:80], f.get("severity", ""))
+        if key not in seen:
+            seen.add(key)
+            out.append(f)
+    return out
+
+
+def rank_findings(raw_findings: list) -> list:
+    """Normalize, deduplicate and sort findings the same way everywhere, so
+    morning-review.py's rank N and polish-report.py's --rank N always refer
+    to the same finding."""
+    findings = deduplicate([normalize_finding(f) for f in raw_findings])
+    findings.sort(key=score, reverse=True)
+    return findings
+
+
+def _is_report_file(path) -> bool:
+    """orchestrator.py's phase_report also writes a {ts}-CHAIN-ANALYSIS.md
+    summary into the same reports/ dir whenever there are 2+ findings. That
+    file isn't any single finding's draft report, so it must never be
+    assigned to one."""
+    return "CHAIN-ANALYSIS" not in path.name
+
+
 def assign_reports(findings: list, output_dir) -> list:
     """Match each (already-normalized) finding, in the given order, to a
     report under output_dir/reports.
 
-    Exact slug matches (finding id is a substring of the report filename)
-    win first. Any finding left over — e.g. one whose derived name doesn't
-    match the slug orchestrator.py happened to write — gets one of the
-    remaining, still-unassigned reports instead of every finding collapsing
-    onto the same (alphabetically first) report.
+    Only exact slug matches (finding id is a substring of the report
+    filename) count. orchestrator.py's phase_report only writes a report for
+    confirmed/partial findings and skips false positives (:539-542,
+    :1457), so a normal run has findings with no report at all — those must
+    resolve to None rather than being handed another finding's report (or
+    the {ts}-CHAIN-ANALYSIS.md summary) as a false "draft".
     """
     reports_dir = output_dir / "reports"
     if not reports_dir.exists():
         return [None] * len(findings)
-    all_reports = sorted(reports_dir.glob("*.md"))
+    all_reports = sorted(r for r in reports_dir.glob("*.md") if _is_report_file(r))
     if not all_reports:
         return [None] * len(findings)
 
     remaining = list(all_reports)
     result = [None] * len(findings)
-    unmatched = []
     for i, f in enumerate(findings):
         fid = f.get("id", "")
         match = next((r for r in remaining if fid and fid in r.name), None)
         if match:
             result[i] = match
             remaining.remove(match)
-        else:
-            unmatched.append(i)
-    for i in unmatched:
-        if remaining:
-            result[i] = remaining.pop(0)
     return result

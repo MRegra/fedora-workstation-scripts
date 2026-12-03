@@ -14,7 +14,13 @@ import os
 import sys
 from pathlib import Path
 
-from finding_shapes import assign_reports, normalize_finding, score as _score
+# python3 -I (isolated mode, used by the test suite and recommended for
+# running untrusted scripts) drops the script's own directory from
+# sys.path, so the sibling import below would otherwise fail with
+# ModuleNotFoundError. Add it back explicitly.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from finding_shapes import assign_reports, rank_findings
 
 CATEGORY_TIME = {
     "idor": 20, "auth": 20, "sqli": 15, "ssrf": 15, "ssti": 15,
@@ -55,19 +61,8 @@ def load_findings(output_dir):
         if fpath.exists():
             with open(fpath) as f:
                 data = json.load(f)
-            raw = data if isinstance(data, list) else data.get("findings", [])
-            return [normalize_finding(f) for f in raw]
+            return data if isinstance(data, list) else data.get("findings", [])
     return []
-
-def deduplicate(findings):
-    seen = set()
-    out = []
-    for f in findings:
-        key = (f.get("category", ""), f.get("url", "")[:80], f.get("severity", ""))
-        if key not in seen:
-            seen.add(key)
-            out.append(f)
-    return out
 
 def print_header(output_dir, findings):
     total = len(findings)
@@ -151,8 +146,7 @@ def main():
               f"Did the orchestrator run?\n")
         sys.exit(0)
 
-    findings = deduplicate(raw)
-    findings.sort(key=_score, reverse=True)
+    findings = rank_findings(raw)
 
     print_header(output_dir, findings)
 
