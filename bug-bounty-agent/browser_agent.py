@@ -645,6 +645,7 @@ async def run_browser_session(
             # Build assistant message and execute tools
             messages.append({"role": "assistant", "content": resp.content})
             tool_results = []
+            session_done = False
 
             for tc in tool_calls:
                 log.debug("[%d] %s(%s)", step, tc.name, json.dumps(tc.input)[:100])
@@ -666,6 +667,12 @@ async def run_browser_session(
 
                 if tc.name == "done":
                     log.info("Browser agent: %s", result.get("summary", "")[:200])
+                    tool_results.append({
+                        "type": "tool_result",
+                        "tool_use_id": tc.id,
+                        "content": json.dumps(result)[:3000],
+                    })
+                    session_done = True
                     break
 
                 # Convert screenshots to vision content
@@ -688,14 +695,21 @@ async def run_browser_session(
                         "content": json.dumps(result)[:3000],
                     })
 
-                if tc.name == "done":
-                    break
-
             messages.append({"role": "user", "content": tool_results})
 
-            # Trim message history to avoid massive context (keep first + last 16)
+            if session_done:
+                break
+
+            # Trim message history to avoid massive context (keep first + last 16).
+            # Keep only the very first user message in the prefix: messages[1:]
+            # alternates assistant/user pairs (tool_use followed by its
+            # tool_result), so cutting at index 1 would strand an assistant
+            # tool_use without its matching tool_result in the next API call
+            # (the same failure mode as the unpaired 'done' this fix addresses).
+            # messages[-16:] is always a tail of whole pairs, so it stays
+            # self-consistent on its own.
             if len(messages) > 20:
-                messages = messages[:2] + messages[-16:]
+                messages = messages[:1] + messages[-16:]
 
     finally:
         await executor.teardown()
