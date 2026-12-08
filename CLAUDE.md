@@ -121,7 +121,28 @@ scripts. The CI safety net (`smoke` job in `.github/workflows/ci.yml`) is:
   embeds as its last `## Raw Finding` block — see
   `docs/adr/0003-match-draft-reports-by-finding-identity.md` for why a
   filename slug can't be the match key.
+- `bug-bounty-agent/test_ffuf_params_scope.py` (regression guard for F-3089:
+  `ffuf_params()` must thread the real scope into the ffuf command instead of
+  `is_in_scope(url, {})`, and must bound the run with `-maxtime`). Stdlib
+  `unittest`, mocks every subprocess/network call, and is the one Python test
+  file actually wired into CI (`smoke` job, `.github/workflows/ci.yml`,
+  3-minute step timeout as a second backstop beyond `-maxtime` itself).
+- `bug-bounty-agent/test_memory.py` (regression guard for F-3090:
+  `memory.py`'s per-program enrichment must read `state["triaged_findings"]`,
+  the key `orchestrator.py` actually sets, not the never-set
+  `state["all_findings"]`/`state["technologies"]`). Stdlib `unittest`, run
+  manually — not wired into CI yet.
+- `bug-bounty-agent/test_browser_agent.py` (regression guard for F-3088:
+  `browser_agent.py`'s `done` tool call must append a `tool_result` and stop
+  the session, so a lost `tool_result` doesn't crash the next API call and
+  drop every finding collected so far). Stdlib `unittest`, run manually — not
+  wired into CI yet.
 
 `shellcheck` and `gitleaks` run on every push/PR via CI (see above). The
-Python side (`bug-bounty-agent/`, `local-ai-agent/`) has no automated tests or
-lint job yet.
+Python side (`bug-bounty-agent/`, `local-ai-agent/`) has three stdlib
+`unittest` regression tests (listed above) but still no pytest/general test
+framework or lint job; only `test_ffuf_params_scope.py` runs in CI today —
+run the other two by hand after touching `memory.py` or `browser_agent.py`:
+`python3 -I bug-bounty-agent/test_memory.py` /
+`python3 -I bug-bounty-agent/test_browser_agent.py` (`-I` isolates them from
+a planted same-named module on `PATH`/cwd).

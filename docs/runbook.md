@@ -35,7 +35,7 @@ script on the workstation.
 
 | Symptom | How to confirm | Mitigation | Reference |
 |---|---|---|---|
-| `fedora-maintenance.service` (or similar unit) fails with `status=203/EXEC` | `systemctl --user status fedora-maintenance.service` or `journalctl --user -u fedora-maintenance.service` shows `203/EXEC` | The unit's `ExecStart=` points at a path that no longer exists (script moved/renamed, e.g. into a per-tool subdirectory). Fix the `ExecStart=` path to match the current README symlink target, then `systemctl --user daemon-reload`. | F-0024; guarded in CI by `scripts/test-smoke.sh` |
+| `fedora-maintenance.service` (or similar unit) fails with `status=203/EXEC` | `systemctl --user status fedora-maintenance.service` or `journalctl --user -u fedora-maintenance.service` shows `203/EXEC` | The unit's `ExecStart=` points at a path that no longer exists (script moved/renamed, e.g. into a per-tool subdirectory). Fix the `ExecStart=` path to match the current README symlink target, then `systemctl --user daemon-reload`. | F-0024 (repo guard); F-2582 (tracks fixing already-installed units, see "Known issues" below); guarded in CI by `scripts/test-smoke.sh` |
 | Unit fails with `status=1/FAILURE` almost immediately | `journalctl` shows exit in a few ms, script printed usage text | `ExecStart=` is missing a required mode argument (e.g. `fedora-maintenance` needs `daily`/`monthly`/`major`). Add the mode to `ExecStart=`. `%i` only expands in a template unit (`name@.service`); a plain `name.service` with `%i` runs with an empty argument. | F-0024; guarded in CI by `scripts/test-smoke.sh` |
 | `systemctl --user` unit fails because the script needs root | Script exits 1 with a "run as root" message in the journal | User units run as the invoking user, not root. Either run the maintenance script via `sudo -n` in `ExecStart=` with passwordless sudo configured for that command, or use a system unit (`/etc/systemd/system/`) instead. | F-0024; guarded in CI by `scripts/test-smoke.sh` |
 | CI `shellcheck`/`actionlint`/`gitleaks` job goes red | Check the failing job in the Actions run | Fix the reported finding (shellcheck warning, workflow lint error, or committed secret — rotate the secret immediately if `gitleaks` finds a real one, then scrub history with the owner's help). | `.github/workflows/ci.yml` |
@@ -63,7 +63,11 @@ script on the workstation.
   `systemctl --user daemon-reload` (or `sudo systemctl daemon-reload` for
   system units). CI now guards against reintroducing this (`scripts/test-smoke.sh`,
   F-0024), but it cannot fix units already installed on a workstation outside
-  this repo.
+  this repo. **F-2582** tracks finding and re-pointing any unit still
+  installed on the owner's workstation(s) with the pre-reorg `ExecStart=`
+  path — the repo-side guard (F-0024/`scripts/test-smoke.sh`) stops the
+  problem from being reintroduced in this repo, but each already-installed
+  unit has to be fixed by hand with the steps above.
 
 ## Data
 
