@@ -93,6 +93,34 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `bug-bounty-agent/morning-review.py` and `polish-report.py` now read
+  whichever of `poc_results.json`, `triaged_findings.json` or
+  `raw_findings.json` `orchestrator.py` actually wrote (never the stale,
+  never-written `output/findings.json`), and understand every finding shape
+  those files actually contain. Draft reports are matched to findings by
+  identity (`finding_shapes.assign_reports()`, see
+  [ADR 0003](docs/adr/0003-match-draft-reports-by-finding-identity.md)), not
+  by filename slug. New `bug-bounty-agent/finding_shapes.py`; regression
+  test `scripts/test-morning-review-findings.sh`. (F-3087, #21)
+- `bug-bounty-agent/browser_agent.py`: a `done` tool call now appends its
+  `tool_result` and stops the session cleanly, instead of skipping the
+  result and crashing the next API call (losing every finding collected in
+  that session). Regression test: `bug-bounty-agent/test_browser_agent.py`
+  (run manually, not yet wired into CI). (F-3088, #22)
+- `bug-bounty-agent/orchestrator.py`'s `ffuf_params()` now threads the run's
+  real scope into the ffuf command (it previously checked
+  `is_in_scope(url, {})`, an always-empty scope) and bounds the run with
+  `-maxtime`. Landed, reverted post-merge when it regressed production
+  (#23 → #25, F-3089), then re-landed with the time-budget fix and CI
+  coverage. Regression test: `bug-bounty-agent/test_ffuf_params_scope.py`,
+  run in CI (`smoke` job) with a 3-minute step timeout as a backstop beyond
+  `-maxtime` itself. (F-3089, #26)
+- `bug-bounty-agent/memory.py`'s per-program enrichment now reads
+  `state["triaged_findings"]`, the key `orchestrator.py` actually sets,
+  instead of the never-set `state["all_findings"]`/`state["technologies"]`,
+  so `known_endpoints`/`lessons` actually grow from real scan results.
+  Regression test: `bug-bounty-agent/test_memory.py` (run manually, not yet
+  wired into CI). (F-3090, #24)
 - `CLAUDE.md`: corrected the repository structure listing — the self-hosted
   runner label config for actionlint lives at `.github/actionlint.yaml`, not
   inside `.github/workflows/`. (docs pass, F-1595)
@@ -101,3 +129,13 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `gitleaks`, run 41771405938), distinct from the existing "runner offline"
   row — the host rejects the job before any of its steps run. (docs pass,
   F-2114)
+- `docs/runbook.md`: cross-referenced **F-2582** (fixing already-installed
+  systemd units with a pre-reorg `ExecStart=` path) from the `203/EXEC`
+  failure-mode row and the "Known issues" entry — F-0024 is the repo-side
+  guard that stops the bug from being reintroduced; F-2582 is the open
+  workstation-side cleanup the guard can't do for units already installed.
+  `CLAUDE.md`: listed the three Python `unittest` regression tests in
+  `bug-bounty-agent/` (`test_ffuf_params_scope.py`, `test_memory.py`,
+  `test_browser_agent.py`) and corrected the stale "no automated tests"
+  claim — only `test_ffuf_params_scope.py` runs in CI today. (docs pass,
+  F-3202)
