@@ -149,6 +149,17 @@ python3 orchestrator.py --scope scope.yaml --dry-run
 python3 orchestrator.py --scope scope.yaml
 ```
 
+### Pre-flight check and detached overnight launch
+
+Run `pre-run-check.py` before every overnight launch (prints GO/WARN/BLOCK per
+check, exits non-zero on any BLOCK), then queue the run with
+`nightly-launch.sh` so it survives you closing the terminal:
+
+```bash
+python3 pre-run-check.py scope.yaml
+bash nightly-launch.sh scope.yaml
+```
+
 ### Specific phases only
 
 ```bash
@@ -383,11 +394,19 @@ Focus time on these — they pay best relative to effort:
 | `orchestrator.py` | Main pipeline — run this |
 | `browser_agent.py` | Claude + Playwright browser testing engine |
 | `playwright_mcp_server.py` | MCP server for direct Claude Code browser use |
+| `pre-run-check.py` | Pre-flight check — run before every overnight launch |
+| `nightly-launch.sh` | Queue tonight's orchestrator run detached from the terminal |
+| `morning-review.py` | Morning triage — ranked, actionable summary of overnight findings |
+| `polish-report.py` | Turn one draft report into a platform-ready submission |
+| `finding_shapes.py` | Shared finding-shape/identity helpers used by `morning-review.py` and `polish-report.py` (see [ADR 0003](../docs/adr/0003-match-draft-reports-by-finding-identity.md)) |
+| `memory.py` | Per-program knowledge persistence (`memory/{program}.json`) |
 | `scope.example.yaml` | Scope config template |
 | `install-tools.sh` | Install all security tools |
 | `requirements.txt` | Python dependencies |
 | `ethical-guidelines.md` | Platform rules, prohibited actions, disclosure |
 | `private-programs.md` | How to get private program invites |
+| `daily-workflow.md` | The 1-hour daily routine for triaging overnight output |
+| `test_ffuf_params_scope.py`, `test_memory.py`, `test_browser_agent.py` | Regression tests — see `CLAUDE.md` for which run in CI |
 
 ---
 
@@ -401,6 +420,7 @@ Focus time on these — they pay best relative to effort:
 - [ ] `cp scope.example.yaml scope.yaml` and fill in your target
 - [ ] Create two test accounts on the target program
 - [ ] `python3 orchestrator.py --scope scope.yaml --dry-run` (verify)
-- [ ] `python3 orchestrator.py --scope scope.yaml` (run overnight)
-- [ ] Check `output/reports/` in the morning
-- [ ] Submit valid findings manually (review each one before submitting)
+- [ ] `python3 pre-run-check.py scope.yaml` (GO/WARN/BLOCK pre-flight check)
+- [ ] `bash nightly-launch.sh scope.yaml` (run overnight, detached)
+- [ ] Check `output/reports/` in the morning (`morning-review.py` for a ranked summary)
+- [ ] Submit valid findings manually (review each one before submitting, `polish-report.py --rank N` to draft)

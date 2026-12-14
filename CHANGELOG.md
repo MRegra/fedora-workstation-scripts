@@ -139,3 +139,11 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `test_browser_agent.py`) and corrected the stale "no automated tests"
   claim — only `test_ffuf_params_scope.py` runs in CI today. (docs pass,
   F-3202)
+- `bug-bounty-agent/README.md`: the "Files in This Directory" table was
+  missing half the directory — `pre-run-check.py`, `nightly-launch.sh`,
+  `morning-review.py`, `polish-report.py`, `finding_shapes.py`, `memory.py`,
+  `daily-workflow.md` and the three `test_*.py` regression tests (added in
+  PRs #21-#24, #26). Also added `pre-run-check.py` (pre-flight GO/WARN/BLOCK
+  check) and `nightly-launch.sh` (detached overnight run) to the "Usage" and
+  "Quick Start Checklist" sections — they existed in the directory and were
+  never mentioned in either. (docs pass, F-3406)
