@@ -147,3 +147,12 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   check) and `nightly-launch.sh` (detached overnight run) to the "Usage" and
   "Quick Start Checklist" sections — they existed in the directory and were
   never mentioned in either. (docs pass, F-3406)
+- `CLAUDE.md`: noted `scripts/zz-trivial-check.sh` — a 2-line `echo
+  trivial-ok` script added alongside the F-2584 daily-mode change (#17) that
+  was never wired into `ci.yml` as its own step and isn't an "entrypoint"
+  `scripts/test-smoke.sh` checks either (that script explicitly excludes
+  `./scripts/*`); it is only reached by the generic `bash -n`/shellcheck
+  sweep over every `*.sh` in the repo. It was undocumented anywhere before
+  this pass. Left in place rather than removed (docs-only pass); flagging it
+  here as a candidate for a follow-up cleanup PR that either gives it a real
+  purpose or deletes it. (docs pass, F-3592)

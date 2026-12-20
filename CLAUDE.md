@@ -15,7 +15,10 @@ bug-bounty-agent/    — overnight AI pipeline: recon → scan → browser → P
 scripts/             — CI support: test-smoke.sh (F-0024 regression guard) and its self-test,
                        test-health-check-gate.sh + test-gate-reachable.sh (F-2585 regression
                        guards), test-fedora-maintenance-daily.sh (F-2584), test-dry-run.sh (F-2583),
-                       test-morning-review-findings.sh (F-3087)
+                       test-morning-review-findings.sh (F-3087); zz-trivial-check.sh is an
+                       undocumented leftover from F-2584 (#17) — not wired into any CI step or
+                       other script, only reachable via the generic `bash -n`/shellcheck sweep
+                       over every `*.sh` — kept here until a cleanup PR removes it (see CHANGELOG)
 docs/adr/            — Architecture Decision Records
 renovate/default.json — shared Renovate preset other repos extend (see ADR 0002); Renovate itself is not enabled on this repo
 .github/workflows/   — CI (ci.yml)
