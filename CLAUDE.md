@@ -11,6 +11,8 @@ system-health/       — lightweight memory/swap pressure warning (system-health
 soft-reboot/         — replicates reboot cleanup effects without rebooting (sudo soft-reboot.sh)
 system-audit/        — read-only security + performance audit, PASS/WARN/ALERT, baseline diffing (system-audit.sh [--save-baseline])
 local-ai-agent/      — MCP server exposing a local Ollama LLM to Claude Code
+                       (or Codex CLI); also supports an `openai` backend
+                       (LOCAL_LLM_BACKEND=openai) — see prompt-codex-agent.md
 bug-bounty-agent/    — overnight AI pipeline: recon → scan → browser → PoC → report (see bug-bounty-agent/README.md)
 scripts/             — CI support: test-smoke.sh (F-0024 regression guard) and its self-test,
                        test-health-check-gate.sh + test-gate-reachable.sh (F-2585 regression
