@@ -156,3 +156,10 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   this pass. Left in place rather than removed (docs-only pass); flagging it
   here as a candidate for a follow-up cleanup PR that either gives it a real
   purpose or deletes it. (docs pass, F-3592)
+- Root `README.md` and `CLAUDE.md`: documented `local-ai-agent/mcp_server.py`'s
+  `openai` backend (`LOCAL_LLM_BACKEND=openai`, any OpenAI-compatible API
+  including the one Codex CLI uses) and linked
+  `local-ai-agent/prompt-codex-agent.md` — present in the repo since PR #1 but
+  never referenced outside that file itself; only the `ollama` backend and
+  `prompt-ollama-agent.md` were mentioned before this pass. (docs pass,
+  F-3924)

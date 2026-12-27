@@ -15,7 +15,12 @@ details. `soft-reboot/` and `system-audit/` are self-documenting via `--help`
 - `system-health/`: lightweight memory pressure warning
 - `soft-reboot/`: replicates common reboot cleanup effects without rebooting (`sudo soft-reboot/soft-reboot.sh`)
 - `system-audit/`: read-only security + performance audit with PASS/WARN/ALERT output and baseline diffing (`system-audit/system-audit.sh [--save-baseline]`)
-- `local-ai-agent/`: MCP server exposing a local Ollama LLM to Claude Code — see `local-ai-agent/prompt-ollama-agent.md`
+- `local-ai-agent/`: MCP server (`local-ai-agent/mcp_server.py`) exposing a local
+  Ollama LLM to Claude Code — see `local-ai-agent/prompt-ollama-agent.md`. It
+  also supports an `openai` backend (`LOCAL_LLM_BACKEND=openai`, any
+  OpenAI-compatible API including the one Codex CLI uses) for a second-model
+  opinion or wiring the same MCP server into Codex CLI — see
+  `local-ai-agent/prompt-codex-agent.md`
 - `bug-bounty-agent/`: overnight AI pipeline (recon → scan → browser → PoC → report) for bug bounty hunting — see `bug-bounty-agent/README.md`
 
 ## Quick setup (symlinks)
