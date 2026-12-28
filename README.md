@@ -29,16 +29,19 @@ User-local:
 
 ```bash
 mkdir -p ~/.local/bin
-ln -s /home/mregra/dev/fedora-workstation-scripts/fedora-maintenance/fedora-maintenance.sh ~/.local/bin/fedora-maintenance
-ln -s /home/mregra/dev/fedora-workstation-scripts/system-health/system-health-check.sh ~/.local/bin/system-health-check
+ln -s /home/mregra/dev/maya/fedora-workstation-scripts/fedora-maintenance/fedora-maintenance.sh ~/.local/bin/fedora-maintenance
+ln -s /home/mregra/dev/maya/fedora-workstation-scripts/system-health/system-health-check.sh ~/.local/bin/system-health-check
 ```
 
 System-wide (for systemd system units):
 
 ```bash
-sudo ln -s /home/mregra/dev/fedora-workstation-scripts/fedora-maintenance/fedora-maintenance.sh /usr/local/bin/fedora-maintenance
-sudo ln -s /home/mregra/dev/fedora-workstation-scripts/system-health/system-health-check.sh /usr/local/bin/system-health-check
+sudo ln -s /home/mregra/dev/maya/fedora-workstation-scripts/fedora-maintenance/fedora-maintenance.sh /usr/local/bin/fedora-maintenance
+sudo ln -s /home/mregra/dev/maya/fedora-workstation-scripts/system-health/system-health-check.sh /usr/local/bin/system-health-check
 ```
+
+(Adjust the clone path above if your checkout lives somewhere else — these
+commands only work if the source path on the left of `ln -s` actually exists.)
 
 Then follow the per-project READMEs for configuration and automation details.
 

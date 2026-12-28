@@ -20,7 +20,7 @@ sudo dnf install -y libnotify
 Make the script executable (only needed if you run it from the repo path):
 
 ```bash
-chmod +x /home/mregra/dev/fedora-workstation-scripts/system-health/system-health-check.sh
+chmod +x /home/mregra/dev/maya/fedora-workstation-scripts/system-health/system-health-check.sh
 ```
 
 ## Setup (symlinks)
@@ -29,14 +29,17 @@ User-local:
 
 ```bash
 mkdir -p ~/.local/bin
-ln -s /home/mregra/dev/fedora-workstation-scripts/system-health/system-health-check.sh ~/.local/bin/system-health-check
+ln -s /home/mregra/dev/maya/fedora-workstation-scripts/system-health/system-health-check.sh ~/.local/bin/system-health-check
 ```
 
 System-wide (for systemd system units):
 
 ```bash
-sudo ln -s /home/mregra/dev/fedora-workstation-scripts/system-health/system-health-check.sh /usr/local/bin/system-health-check
+sudo ln -s /home/mregra/dev/maya/fedora-workstation-scripts/system-health/system-health-check.sh /usr/local/bin/system-health-check
 ```
+
+(Adjust the clone path above if your checkout lives somewhere else — these
+commands only work if the source path on the left of `ln -s` actually exists.)
 
 Ensure `~/.local/bin` is on your `PATH` if you use the user-local symlink.
 

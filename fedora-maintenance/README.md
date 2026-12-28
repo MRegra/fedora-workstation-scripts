@@ -37,7 +37,7 @@ sudo dnf install -y fwupd dnf-plugins-core flatpak libnotify
 Make the script executable (only needed if you run it from the repo path):
 
 ```bash
-chmod +x /home/mregra/dev/fedora-workstation-scripts/fedora-maintenance/fedora-maintenance.sh
+chmod +x /home/mregra/dev/maya/fedora-workstation-scripts/fedora-maintenance/fedora-maintenance.sh
 ```
 
 ## Setup (symlinks)
@@ -46,14 +46,17 @@ User-local:
 
 ```bash
 mkdir -p ~/.local/bin
-ln -s /home/mregra/dev/fedora-workstation-scripts/fedora-maintenance/fedora-maintenance.sh ~/.local/bin/fedora-maintenance
+ln -s /home/mregra/dev/maya/fedora-workstation-scripts/fedora-maintenance/fedora-maintenance.sh ~/.local/bin/fedora-maintenance
 ```
 
 System-wide (for systemd system units):
 
 ```bash
-sudo ln -s /home/mregra/dev/fedora-workstation-scripts/fedora-maintenance/fedora-maintenance.sh /usr/local/bin/fedora-maintenance
+sudo ln -s /home/mregra/dev/maya/fedora-workstation-scripts/fedora-maintenance/fedora-maintenance.sh /usr/local/bin/fedora-maintenance
 ```
+
+(Adjust the clone path above if your checkout lives somewhere else — these
+commands only work if the source path on the left of `ln -s` actually exists.)
 
 Ensure `~/.local/bin` is on your `PATH` if you use the user-local symlink.
 

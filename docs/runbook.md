@@ -45,29 +45,75 @@ script on the workstation.
 
 ## Known issues
 
-- **Locally installed units may still point at pre-reorg script paths.** The
-  scripts used to live flat at the repo root (`fedora-workstation-scripts/fedora-maintenance.sh`,
+- **Locally installed units may still point at pre-reorg script paths, or
+  bypass the symlink entirely.** The scripts used to live flat at the repo
+  root (`fedora-workstation-scripts/fedora-maintenance.sh`,
   `.../system-health-check.sh`) and were moved into the `fedora-maintenance/`
   and `system-health/` subdirectories. Any systemd unit created before that
   move (or hand-written against an old README) still has
   `ExecStart=.../fedora-workstation-scripts/fedora-maintenance.sh` (or the
-  `system-health-check.sh` equivalent) and fails with `status=203/EXEC` — this
-  was observed on the owner's workstation (both the `fedora-maintenance` and
-  `system-health` user units) as of 2026-09-13. The current README/unit
-  examples never hit this because they route through a stable
-  `/usr/local/bin/<name>` (or `~/.local/bin/<name>`) symlink instead of a
-  direct repo path (see `fedora-maintenance/README.md` and
-  `system-health/README.md` "Setup (symlinks)" + "Automation"). Fix: point
-  each unit's `ExecStart=` at the symlink, not the repo path, re-create the
-  symlink if missing (`## Quick setup (symlinks)` in the root README), then
-  `systemctl --user daemon-reload` (or `sudo systemctl daemon-reload` for
-  system units). CI now guards against reintroducing this (`scripts/test-smoke.sh`,
-  F-0024), but it cannot fix units already installed on a workstation outside
-  this repo. **F-2582** tracks finding and re-pointing any unit still
-  installed on the owner's workstation(s) with the pre-reorg `ExecStart=`
-  path — the repo-side guard (F-0024/`scripts/test-smoke.sh`) stops the
-  problem from being reintroduced in this repo, but each already-installed
-  unit has to be fixed by hand with the steps above.
+  `system-health-check.sh` equivalent) and fails with `status=203/EXEC`. The
+  current README/unit examples route through a stable `/usr/local/bin/<name>`
+  (or `~/.local/bin/<name>`) symlink instead of a direct repo path (see
+  `fedora-maintenance/README.md` and `system-health/README.md` "Setup
+  (symlinks)" + "Automation"). Fix: point each unit's `ExecStart=` at the
+  symlink, not the repo path, re-create the symlink if missing (`## Quick
+  setup (symlinks)` in the root README), then `systemctl --user daemon-reload`
+  (or `sudo systemctl daemon-reload` for system units). CI guards against
+  reintroducing this in the repo's own README examples
+  (`scripts/test-smoke.sh`, F-0024), but it cannot fix units already installed
+  on a workstation outside this repo.
+
+  **Re-verified 2026-12-28 (F-3948/#31), by reading the owner's actual
+  `~/.config/systemd/user/` unit files (no `systemctl` access from this
+  role — file inspection only):**
+  - `fedora-maintenance.service` / `fedora-maintenance.timer` are **not
+    installed** anywhere found — not under `~/.config/systemd/user/`, not
+    under `/etc/systemd/system/`. Daily/weekly maintenance currently has no
+    systemd timer driving it on this workstation (it may be running via cron
+    instead, or not running at all — neither this check nor this repo can
+    tell without `systemctl`/`crontab` access).
+  - `system-health.service` **is** installed (`system-health.timer` too,
+    `OnBootSec=10min OnUnitActiveSec=30min`), but its `ExecStart=` is
+    `%h/dev/maya/fedora-workstation-scripts/system-health/system-health-check.sh`
+    — a direct repo path, not the documented `/usr/local/bin/system-health-check`
+    or `~/.local/bin/system-health-check` symlink. It happens to work today
+    because that path exists in the current checkout, but it's exactly the
+    pattern this fix is meant to avoid: the next reorg or re-clone to a
+    different path breaks it with `status=203/EXEC` again, silently, since
+    this unit has no monitoring of its own.
+  - Neither `~/.local/bin/fedora-maintenance` nor
+    `~/.local/bin/system-health-check` exists, and `/usr/local/bin/` wasn't
+    reachable to check from this role (no root). **Root cause found by this
+    PR:** the root `README.md` and both `fedora-maintenance/README.md` /
+    `system-health/README.md` `ln -s` and `chmod` examples hardcoded the
+    source path as `/home/mregra/dev/fedora-workstation-scripts/...`, but the
+    owner's actual checkout is at
+    `/home/mregra/dev/maya/fedora-workstation-scripts/...` (one path segment
+    short). Copy-pasting the documented commands as written would create a
+    dangling symlink pointing at a path that doesn't exist, which is a
+    plausible reason the symlinks were never created and `system-health.service`
+    was pointed at the repo path directly instead. **Fixed in this PR** (the
+    three READMEs now use the real clone path and note that it should be
+    adjusted for a different checkout location).
+  - **Still open, owner-only (no implementer role has `systemctl` or root
+    access to the workstation):** create `~/.local/bin/fedora-maintenance`
+    and `~/.local/bin/system-health-check` per the corrected README commands
+    above; either create `fedora-maintenance.service`/`.timer` from
+    `fedora-maintenance/README.md` "Automation" (it's missing entirely) or
+    confirm maintenance really does run some other way (e.g. cron) and
+    document that instead; re-point `system-health.service`'s `ExecStart=` at
+    the `~/.local/bin/system-health-check` symlink; then
+    `systemctl --user daemon-reload && systemctl --user enable --now
+    fedora-maintenance.timer system-health.timer` and confirm both with
+    `systemctl --user list-timers` / `systemctl --user status
+    fedora-maintenance.timer system-health.timer`.
+
+  **F-2582** tracks finding and re-pointing any unit still installed on the
+  owner's workstation(s) with the pre-reorg `ExecStart=` path — the
+  repo-side guard (F-0024/`scripts/test-smoke.sh`) and the README path fix
+  above stop the problem from being reintroduced or caused by stale docs, but
+  the live-unit fix itself still has to be done by hand with the steps above.
 
 ## Data
 
