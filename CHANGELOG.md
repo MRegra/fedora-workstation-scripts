@@ -93,6 +93,16 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Root `README.md`, `fedora-maintenance/README.md` and
+  `system-health/README.md` `ln -s`/`chmod` examples hardcoded the clone path
+  as `/home/mregra/dev/fedora-workstation-scripts/...`, one path segment
+  short of the owner's actual checkout
+  (`/home/mregra/dev/maya/fedora-workstation-scripts/...`); copy-pasting them
+  as written created a dangling symlink instead of the documented
+  `/usr/local/bin`/`~/.local/bin` one. Corrected the path and noted it needs
+  adjusting for a different checkout location. `docs/runbook.md`'s "Known
+  issues" section now records this repo's current verified unit state
+  instead of carrying forward a stale 2026-09-13 observation. (F-3948, #31)
 - `bug-bounty-agent/morning-review.py` and `polish-report.py` now read
   whichever of `poc_results.json`, `triaged_findings.json` or
   `raw_findings.json` `orchestrator.py` actually wrote (never the stale,
