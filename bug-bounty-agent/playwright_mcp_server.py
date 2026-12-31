@@ -53,6 +53,62 @@ _contexts: dict[str, BrowserContext] = {}
 _pages: dict[str, Page] = {}
 _current: str = "default"
 _net_log: dict[str, list] = {}
+_blocked_nav: dict[str, Optional[str]] = {}
+
+
+def _build_host_resolver_rules() -> Optional[str]:
+    """Build a Chromium `--host-resolver-rules` value that blocks DNS
+    resolution for every host not in `ALLOWED_DOMAINS`. See
+    browser_agent.py's `_build_host_resolver_rules` for the full
+    rationale: blocking at the DNS layer replaces a route.fetch()+
+    route.fulfill() redirect-chain emulation that broke page.url and
+    WebSockets, and it covers every name- or IP-addressed HTTP(S) and
+    WebSocket request, and every redirect, uniformly across every tool
+    (navigate, click, form submit, a delayed JS redirect, evaluate_js's
+    fetch/XHR/sendBeacon/Image.src).
+
+    This is only one of two layers (see `_launch_args`): WebRTC ICE
+    (STUN/TURN) sends UDP straight to a literal IP and never asks the
+    resolver, so these rules alone do not cover it (F-4038 round 5
+    adversary review) — the WebRTC IP-handling policy flag is the other
+    layer, for that one channel.
+
+    Unlike browser_agent.py's scope, `ALLOWED_DOMAINS` has no exclude list
+    and (per `_in_scope` below) a non-wildcard entry also allows its
+    subdomains, so each entry needs both an exact and a `*.` EXCLUDE rule.
+    If `ALLOWED_DOMAINS` is empty, `_in_scope` treats everything as in
+    scope ("no restriction configured"), so no rules are returned either.
+    """
+    if not ALLOWED_DOMAINS:
+        return None
+    rules = []
+    for domain in ALLOWED_DOMAINS:
+        if domain.startswith("*."):
+            rules.append(f"EXCLUDE {domain}")
+        else:
+            rules.append(f"EXCLUDE {domain}")
+            rules.append(f"EXCLUDE *.{domain}")
+    rules.append("MAP * ~NOTFOUND")
+    return ", ".join(rules)
+
+
+def _launch_args() -> list[str]:
+    """Chromium launch args that enforce browser-tool scope at the process
+    level (F-4038 ADR 0004), mirroring browser_agent.py's
+    `_chromium_launch_args`. When `ALLOWED_DOMAINS` is set this returns
+    `--no-sandbox`, the `--host-resolver-rules` from
+    `_build_host_resolver_rules` and
+    `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` (the
+    WebRTC UDP layer that the resolver rules alone miss — see
+    `_build_host_resolver_rules`). When `ALLOWED_DOMAINS` is empty, this
+    returns only `--no-sandbox`, preserving "no restriction configured".
+    """
+    args = ["--no-sandbox"]
+    host_resolver_rules = _build_host_resolver_rules()
+    if host_resolver_rules:
+        args.append(f"--host-resolver-rules={host_resolver_rules}")
+        args.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+    return args
 
 
 def _init_browser():
@@ -61,8 +117,7 @@ def _init_browser():
         return False
     if _browser is None:
         _pw = sync_playwright().start()
-        _browser = _pw.chromium.launch(headless=HEADLESS,
-                                        args=["--no-sandbox"])
+        _browser = _pw.chromium.launch(headless=HEADLESS, args=_launch_args())
     return True
 
 
@@ -73,6 +128,7 @@ def _ensure_session(sid: str = "default"):
             ignore_https_errors=True,
             user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
         )
+        _blocked_nav[sid] = None
         page = ctx.new_page()
         _net_log[sid] = []
 
@@ -85,7 +141,22 @@ def _ensure_session(sid: str = "default"):
                 if len(_net_log[sid]) > 80:
                     _net_log[sid] = _net_log[sid][-40:]
 
+        def _on_req_failed(req):
+            # The host-resolver-rules block makes an out-of-scope
+            # navigation fail (net::ERR_NAME_NOT_RESOLVED or similar)
+            # rather than ever completing. Record it so
+            # `_revert_if_out_of_scope` can report the actual target
+            # instead of just the dead error page the session is left on.
+            if _current != sid:
+                return
+            try:
+                if req.is_navigation_request() and not _in_scope(req.url):
+                    _blocked_nav[sid] = req.url
+            except Exception:
+                pass
+
         page.on("request", _on_req)
+        page.on("requestfailed", _on_req_failed)
         _contexts[sid] = ctx
         _pages[sid] = page
 
@@ -142,6 +213,43 @@ def _screenshot() -> dict:
     return {"path": str(path), "base64_preview": data[:8000]}
 
 
+def _revert_if_out_of_scope() -> Optional[str]:
+    """Check scope after an action that can move the current page
+    (click-triggered navigation, form submission, JS-driven redirects).
+
+    `_nav` validates its target before going there. Every other
+    navigation-capable action is enforced by the browser-wide launch args
+    from `_launch_args` set up in `_init_browser`: an out-of-scope host is
+    unreachable for any name- or IP-addressed HTTP(S)/WebSocket/redirect
+    request (the `--host-resolver-rules` layer), so by the time this runs
+    an out-of-scope navigation has already failed rather than completed.
+    This reports that
+    outcome back to the caller (consuming `_blocked_nav`, populated by the
+    `requestfailed` listener in `_ensure_session`) and, as a
+    defense-in-depth backstop, still reverts if the page's current URL is
+    somehow out of scope.
+    """
+    blocked_url = _blocked_nav.get(_current)
+    if blocked_url:
+        _blocked_nav[_current] = None
+        # The aborted navigation can still leave the page on an error page
+        # (e.g. chrome-error://chromewebdata/) rather than where it started.
+        if not _in_scope(_page().url):
+            try:
+                _page().go_back(wait_until="domcontentloaded", timeout=5000)
+            except Exception:
+                pass
+        return f"Out of scope: {blocked_url} — navigation blocked"
+    url = _page().url
+    if _in_scope(url):
+        return None
+    try:
+        _page().go_back(wait_until="domcontentloaded", timeout=5000)
+    except Exception:
+        pass
+    return f"Out of scope: {url} — action blocked and reverted"
+
+
 def _click(selector: str) -> dict:
     try:
         _page().click(selector, timeout=5000)
@@ -151,16 +259,31 @@ def _click(selector: str) -> dict:
         except Exception as exc:
             return {"error": str(exc)}
     _page().wait_for_timeout(700)
+    scope_error = _revert_if_out_of_scope()
+    if scope_error:
+        return {"error": scope_error}
     return {"clicked": selector, "url": _page().url}
 
 
 def _fill(selector: str, value: str) -> dict:
     _page().fill(selector, value, timeout=5000)
+    _page().wait_for_timeout(500)
+    scope_error = _revert_if_out_of_scope()
+    if scope_error:
+        return {"error": scope_error}
     return {"ok": True, "selector": selector}
 
 
 def _js(code: str) -> dict:
     result = _page().evaluate(code)
+    # See browser_agent.py's evaluate_js: a `window.location = ...`
+    # assignment returns immediately, before the driver even learns the
+    # resulting navigation request exists — give the `requestfailed`
+    # listener (and `_blocked_nav`) a moment to catch up before checking.
+    _page().wait_for_timeout(500)
+    scope_error = _revert_if_out_of_scope()
+    if scope_error:
+        return {"error": scope_error}
     return {"result": str(result)[:2000]}
 
 
@@ -298,6 +421,9 @@ def _call_tool(name: str, args: dict) -> str:
         elif name == "browser_submit_form":
             _page().keyboard.press("Enter")
             _page().wait_for_timeout(1000)
+            scope_error = _revert_if_out_of_scope()
+            if scope_error:
+                return json.dumps({"error": scope_error})
             return json.dumps({"url": _page().url})
         elif name == "browser_evaluate_js":
             return json.dumps(_js(args["code"]))

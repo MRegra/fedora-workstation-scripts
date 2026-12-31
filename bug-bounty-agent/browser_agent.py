@@ -389,6 +389,94 @@ Report all confirmed issues immediately with exact evidence.
 # Browser executor
 # ---------------------------------------------------------------------------
 
+def _build_host_resolver_rules(scope: dict) -> str:
+    """Build a Chromium `--host-resolver-rules` value that blocks DNS
+    resolution for every host not in scope, so an out-of-scope request
+    never leaves the browser process regardless of which tool triggers it
+    (navigate, an HTTP redirect chain, click, form submit, a delayed JS
+    redirect, fetch/XHR/sendBeacon/Image.src from evaluate_js, or a
+    WebSocket).
+
+    This replaces per-request route interception that tried to fake a
+    navigation's redirect chain with `route.fetch()` + `route.fulfill()`:
+    that approach committed the final hop's body under the *original*
+    request's URL, so `page.url`/`document.baseURI` stayed wrong after any
+    in-scope redirect (breaking relative links), and because the document
+    was served via `route.fulfill()` rather than a real network response,
+    Chromium never sent WebSocket handshakes from it at all (F-4038 round 3
+    adversary review). Blocking at the DNS layer instead lets the browser
+    handle every in-scope request/redirect/WebSocket exactly like a real
+    browser would, while still making an out-of-scope host unreachable for
+    everything that goes through DNS resolution.
+
+    This is only one of two layers (see `_chromium_launch_args`): WebRTC
+    ICE (STUN/TURN) sends UDP straight to a literal IP and never asks the
+    resolver, so these rules alone do not cover it (F-4038 round 5
+    adversary review) — the WebRTC IP-handling policy flag is the other
+    layer, for that one channel.
+
+    Rule evaluation is first-match-wins, so order matters:
+      1. explicitly excluded hosts/subdomains map to `~NOTFOUND` first, so
+         an excluded subdomain of an otherwise in-scope domain stays
+         blocked even though a later, broader in-scope rule would also
+         match it;
+      2. in-scope domains are `EXCLUDE`d from the rules (normal
+         resolution);
+      3. everything else maps to `~NOTFOUND`.
+
+    Rules are evaluated even for literal IP addresses in a URL (verified
+    against a real Chromium instance), so an out-of-scope literal IP is
+    blocked by the catch-all too, same as a hostname.
+
+    If no domains are configured, scope is maximally restrictive (matches
+    `BrowserExecutor._is_in_scope`, which returns False for every host
+    when `in_scope.domains` is empty): the rules block everything.
+    """
+    domains = [d.strip().lower() for d in scope.get("in_scope", {}).get("domains", []) or [] if d.strip()]
+    exclude = [d.strip().lower() for d in scope.get("in_scope", {}).get("exclude", []) or [] if d.strip()]
+    rules = []
+    for host in exclude:
+        rules.append(f"MAP {host} ~NOTFOUND")
+        rules.append(f"MAP *.{host} ~NOTFOUND")
+    for domain in domains:
+        rules.append(f"EXCLUDE {domain}")
+    rules.append("MAP * ~NOTFOUND")
+    return ", ".join(rules)
+
+
+def _chromium_launch_args(scope: dict) -> list[str]:
+    """Chromium launch args that enforce browser-tool scope at the process
+    level (F-4038 ADR 0004). Two layers, since no single Chromium flag
+    covers every network channel a page or evaluate_js can reach:
+
+      1. `--host-resolver-rules` (see `_build_host_resolver_rules`): blocks
+         DNS resolution for out-of-scope hosts, covering every name- or
+         IP-addressed HTTP(S), WebSocket and redirect request.
+      2. `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`:
+         WebRTC ICE gathering (STUN/TURN) sends UDP straight to a literal
+         IP and never asks the resolver, so rule 1 alone does not stop
+         `evaluate_js` from using `RTCPeerConnection` to send packets to
+         any out-of-scope IP/port (F-4038 round 5 adversary review). This
+         flag forces WebRTC to go through a configured proxy instead of
+         sending non-proxied UDP directly; since no workflow here
+         configures a WebRTC proxy, in-scope WebRTC targets become
+         unreachable too — an accepted trade-off (see ADR 0004), since
+         nothing in this repo uses WebRTC.
+
+    Both layers are required to make an out-of-scope host actually
+    unreachable "for any tool": dropping either one reopens a channel the
+    other does not cover. Any future browser channel that can reach the
+    network without a DNS lookup needs its own launch-level block added
+    here, plus a real-Chromium regression test.
+    """
+    return [
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        f"--host-resolver-rules={_build_host_resolver_rules(scope)}",
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    ]
+
+
 class BrowserExecutor:
     """Manages Playwright browser state and executes tool calls from Claude."""
 
@@ -401,6 +489,7 @@ class BrowserExecutor:
         self.pages: dict[str, Page] = {}
         self.current_session = "default"
         self.network_logs: dict[str, list[dict]] = {}
+        self.blocked_nav: dict[str, Optional[str]] = {}
         self.intercept_next = False
         self.intercepted: Optional[dict] = None
         self.ss_dir = output_dir / "browser_screenshots"
@@ -408,9 +497,17 @@ class BrowserExecutor:
 
     async def setup(self):
         self.playwright = await async_playwright().start()
+        # Block out-of-scope hosts at the browser-process level itself,
+        # before any per-context routing even sees a request. See
+        # `_chromium_launch_args` for why: that function's docstring has
+        # the full rationale (it replaced a route.fetch()+route.fulfill()
+        # redirect-chain emulation that broke page.url and WebSockets, and
+        # adds the WebRTC UDP policy that DNS-layer rules alone miss).
+        # This applies browser-process-wide, covering every context/
+        # session with the one scope this executor was given.
         self.browser = await self.playwright.chromium.launch(
             headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage"],
+            args=_chromium_launch_args(self.scope),
         )
         await self._new_context("default")
 
@@ -420,6 +517,7 @@ class BrowserExecutor:
             user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
             ignore_https_errors=True,
         )
+        self.blocked_nav[session_id] = None
         page = await ctx.new_page()
         self.network_logs[session_id] = []
 
@@ -444,8 +542,24 @@ class BrowserExecutor:
                 except Exception:
                     pass
 
+        async def on_request_failed(req):
+            # The host-resolver-rules block makes an out-of-scope
+            # navigation fail with net::ERR_NAME_NOT_RESOLVED (or
+            # ERR_ADDRESS_UNREACHABLE/ERR_FAILED) rather than ever
+            # completing. Record it so `_revert_if_out_of_scope` can report
+            # the actual target instead of just the dead error page
+            # `page.url` is left on.
+            if self.current_session != session_id:
+                return
+            try:
+                if req.is_navigation_request() and not self._is_in_scope(req.url):
+                    self.blocked_nav[session_id] = req.url
+            except Exception:
+                pass
+
         page.on("request", on_request)
         page.on("response", on_response)
+        page.on("requestfailed", on_request_failed)
         self.contexts[session_id] = ctx
         self.pages[session_id] = page
 
@@ -477,6 +591,48 @@ class BrowserExecutor:
             elif host == domain:
                 return True
         return False
+
+    async def _revert_if_out_of_scope(self) -> Optional[str]:
+        """Check scope after an action that can move the current page
+        (click-triggered navigation, form submission, JS-driven redirects).
+
+        `navigate` validates its target before it goes there. Every other
+        navigation-capable action is enforced by the browser-wide launch
+        args from `_chromium_launch_args` set up in `setup()`: an
+        out-of-scope host is unreachable for any name- or IP-addressed
+        HTTP(S)/WebSocket/redirect request (the `--host-resolver-rules`
+        layer), so by the time this runs an out-of-scope navigation has
+        already failed (net::ERR_NAME_NOT_RESOLVED or similar) rather than
+        completed, typically leaving the main frame on an error page (e.g.
+        chrome-error://chromewebdata/) instead of wherever it started.
+        This reports that outcome back to the caller
+        (consuming `blocked_nav`, populated by the `requestfailed` listener
+        in `_new_context`) and, as a defense-in-depth backstop for anything
+        that listener didn't catch, still reverts if `self._page.url`
+        itself is somehow out of scope.
+        """
+        session_id = self.current_session
+        blocked_url = self.blocked_nav.get(session_id)
+        if blocked_url:
+            self.blocked_nav[session_id] = None
+            # The aborted navigation can still leave the main frame on an
+            # error page (e.g. chrome-error://chromewebdata/) rather than
+            # where it started. Go back so the session keeps operating on
+            # the last known-good, in-scope page instead of a dead one.
+            if not self._is_in_scope(self._page.url):
+                try:
+                    await self._page.go_back(wait_until="domcontentloaded", timeout=5000)
+                except Exception:
+                    pass
+            return f"Out of scope: {blocked_url} — navigation blocked"
+        url = self._page.url
+        if self._is_in_scope(url):
+            return None
+        try:
+            await self._page.go_back(wait_until="domcontentloaded", timeout=5000)
+        except Exception:
+            pass
+        return f"Out of scope: {url} — action blocked and reverted"
 
     async def execute(self, tool_name: str, tool_input: dict) -> dict:
         try:
@@ -517,20 +673,41 @@ class BrowserExecutor:
                     except Exception as exc:
                         return {"error": str(exc)}
                 await self._page.wait_for_timeout(800)
+                scope_error = await self._revert_if_out_of_scope()
+                if scope_error:
+                    return {"error": scope_error}
                 return {"clicked": sel, "url": self._page.url}
 
             elif tool_name == "fill":
                 sel, value = tool_input["selector"], tool_input["value"]
                 await self._page.fill(sel, value, timeout=5000)
+                await self._page.wait_for_timeout(500)
+                scope_error = await self._revert_if_out_of_scope()
+                if scope_error:
+                    return {"error": scope_error}
                 return {"filled": sel, "value": value}
 
             elif tool_name == "submit_form":
                 await self._page.keyboard.press("Enter")
                 await self._page.wait_for_timeout(1000)
+                scope_error = await self._revert_if_out_of_scope()
+                if scope_error:
+                    return {"error": scope_error}
                 return {"url": self._page.url}
 
             elif tool_name == "evaluate_js":
                 result = await self._page.evaluate(tool_input["code"])
+                # A `window.location = ...` assignment returns the assigned
+                # string immediately, before the browser driver is told the
+                # resulting navigation request even exists — the
+                # `requestfailed` listener (and therefore `blocked_nav`)
+                # needs a moment to catch up, the same way click/
+                # submit_form already wait before their post-action scope
+                # check.
+                await self._page.wait_for_timeout(500)
+                scope_error = await self._revert_if_out_of_scope()
+                if scope_error:
+                    return {"error": scope_error}
                 return {"result": str(result)[:2000]}
 
             elif tool_name == "get_all_links":
