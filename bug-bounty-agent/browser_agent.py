@@ -478,6 +478,27 @@ class BrowserExecutor:
                 return True
         return False
 
+    async def _revert_if_out_of_scope(self) -> Optional[str]:
+        """Re-check scope after an action that can move the current page
+        (click-triggered navigation, form submission, JS-driven redirects).
+
+        `navigate` validates its target before it goes there, but click,
+        fill, submit_form and evaluate_js can land the page on an
+        out-of-scope origin with no explicit URL to check up front. Called
+        right after those actions, this re-validates `self._page.url` and,
+        if it left scope, tries to navigate back so the session never keeps
+        operating on an unauthorized host. Returns an error message when the
+        page left scope, or None when it is still in scope.
+        """
+        url = self._page.url
+        if self._is_in_scope(url):
+            return None
+        try:
+            await self._page.go_back(wait_until="domcontentloaded", timeout=5000)
+        except Exception:
+            pass
+        return f"Out of scope: {url} — action blocked and reverted"
+
     async def execute(self, tool_name: str, tool_input: dict) -> dict:
         try:
             if tool_name == "navigate":
@@ -517,20 +538,32 @@ class BrowserExecutor:
                     except Exception as exc:
                         return {"error": str(exc)}
                 await self._page.wait_for_timeout(800)
+                scope_error = await self._revert_if_out_of_scope()
+                if scope_error:
+                    return {"error": scope_error}
                 return {"clicked": sel, "url": self._page.url}
 
             elif tool_name == "fill":
                 sel, value = tool_input["selector"], tool_input["value"]
                 await self._page.fill(sel, value, timeout=5000)
+                scope_error = await self._revert_if_out_of_scope()
+                if scope_error:
+                    return {"error": scope_error}
                 return {"filled": sel, "value": value}
 
             elif tool_name == "submit_form":
                 await self._page.keyboard.press("Enter")
                 await self._page.wait_for_timeout(1000)
+                scope_error = await self._revert_if_out_of_scope()
+                if scope_error:
+                    return {"error": scope_error}
                 return {"url": self._page.url}
 
             elif tool_name == "evaluate_js":
                 result = await self._page.evaluate(tool_input["code"])
+                scope_error = await self._revert_if_out_of_scope()
+                if scope_error:
+                    return {"error": scope_error}
                 return {"result": str(result)[:2000]}
 
             elif tool_name == "get_all_links":

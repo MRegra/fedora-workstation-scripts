@@ -142,6 +142,28 @@ def _screenshot() -> dict:
     return {"path": str(path), "base64_preview": data[:8000]}
 
 
+def _revert_if_out_of_scope() -> Optional[str]:
+    """Re-check scope after an action that can move the current page
+    (click-triggered navigation, form submission, JS-driven redirects).
+
+    `_nav` validates its target before going there, but click, fill,
+    submit_form and evaluate_js can land the page on an out-of-scope
+    origin with no explicit URL to check up front. Called right after
+    those actions, this re-validates the page's current URL and, if it
+    left scope, tries to navigate back so the session never keeps
+    operating on an unauthorized host. Returns an error message when the
+    page left scope, or None when it is still in scope.
+    """
+    url = _page().url
+    if _in_scope(url):
+        return None
+    try:
+        _page().go_back(wait_until="domcontentloaded", timeout=5000)
+    except Exception:
+        pass
+    return f"Out of scope: {url} — action blocked and reverted"
+
+
 def _click(selector: str) -> dict:
     try:
         _page().click(selector, timeout=5000)
@@ -151,16 +173,25 @@ def _click(selector: str) -> dict:
         except Exception as exc:
             return {"error": str(exc)}
     _page().wait_for_timeout(700)
+    scope_error = _revert_if_out_of_scope()
+    if scope_error:
+        return {"error": scope_error}
     return {"clicked": selector, "url": _page().url}
 
 
 def _fill(selector: str, value: str) -> dict:
     _page().fill(selector, value, timeout=5000)
+    scope_error = _revert_if_out_of_scope()
+    if scope_error:
+        return {"error": scope_error}
     return {"ok": True, "selector": selector}
 
 
 def _js(code: str) -> dict:
     result = _page().evaluate(code)
+    scope_error = _revert_if_out_of_scope()
+    if scope_error:
+        return {"error": scope_error}
     return {"result": str(result)[:2000]}
 
 
@@ -298,6 +329,9 @@ def _call_tool(name: str, args: dict) -> str:
         elif name == "browser_submit_form":
             _page().keyboard.press("Enter")
             _page().wait_for_timeout(1000)
+            scope_error = _revert_if_out_of_scope()
+            if scope_error:
+                return json.dumps({"error": scope_error})
             return json.dumps({"url": _page().url})
         elif name == "browser_evaluate_js":
             return json.dumps(_js(args["code"]))
