@@ -125,5 +125,76 @@ class ClaudeUpdateFindingsSourceTest(unittest.TestCase):
         self.assertIn("https://app.example.com/login", updated["known_endpoints"])
 
 
+class MergeListOrderTest(unittest.TestCase):
+    """F-4039: _merge_list (used inside _claude_update) must preserve the
+    original list order of existing items and append new items after them,
+    not round-trip through a set (which reorders by hash, unrelated to
+    insertion order). format_context()/_heuristic_update rely on list order
+    meaning "oldest ... newest" (they slice with [-N:] to show "newest N")."""
+
+    @staticmethod
+    def _fake_client(response_json: str):
+        class _FakeContent:
+            def __init__(self, text):
+                self.text = text
+
+        class _FakeResponse:
+            def __init__(self, text):
+                self.content = [_FakeContent(text)]
+
+        class _FakeMessages:
+            def create(self, model, max_tokens, messages):
+                return _FakeResponse(response_json)
+
+        class _FakeClient:
+            def __init__(self):
+                self.messages = _FakeMessages()
+
+        return _FakeClient()
+
+    def test_existing_order_preserved_and_new_items_appended(self):
+        state = _orchestrator_shaped_state()
+        mem = memory.DEFAULT_MEMORY.copy()
+        # Enough distinct existing items that a set round-trip reordering
+        # them would essentially never land back in insertion order by luck.
+        existing = [f"https://app.example.com/ep{i}" for i in range(20)]
+        mem["known_endpoints"] = list(existing)
+
+        new_endpoints = ["https://app.example.com/new1", "https://app.example.com/new2"]
+        response = (
+            '{"new_lessons": [], '
+            f'"new_endpoints": {new_endpoints!r}, '.replace("'", '"') +
+            '"new_avoid": [], "tech_stack_additions": [], '
+            '"custom_wordlist_additions": [], "auth_notes": [], '
+            '"rate_limit_observations": {}}'
+        )
+
+        updated = memory._claude_update(mem, state, {}, self._fake_client(response), None)
+
+        self.assertEqual(updated["known_endpoints"], existing + new_endpoints)
+
+    def test_duplicates_in_new_items_are_dropped(self):
+        state = _orchestrator_shaped_state()
+        mem = memory.DEFAULT_MEMORY.copy()
+        existing = ["https://app.example.com/dup", "https://app.example.com/ep1"]
+        mem["known_endpoints"] = list(existing)
+
+        # "dup" is already known; only "brand-new" should be added.
+        response = (
+            '{"new_lessons": [], '
+            '"new_endpoints": ["https://app.example.com/dup", "https://app.example.com/brand-new"], '
+            '"new_avoid": [], "tech_stack_additions": [], '
+            '"custom_wordlist_additions": [], "auth_notes": [], '
+            '"rate_limit_observations": {}}'
+        )
+
+        updated = memory._claude_update(mem, state, {}, self._fake_client(response), None)
+
+        self.assertEqual(
+            updated["known_endpoints"],
+            existing + ["https://app.example.com/brand-new"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
