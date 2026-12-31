@@ -296,10 +296,10 @@ Return only valid JSON."""
         return _heuristic_update(memory, state)
 
     def _merge_list(key, extracted_key, cap=500):
-        existing = set(memory.get(key, []))
-        new_items = [x for x in extracted.get(extracted_key, []) if x and x not in existing]
-        merged = list(existing) + new_items
-        memory[key] = merged[-cap:]
+        existing = memory.get(key, [])
+        seen = set(existing)
+        new_items = [x for x in extracted.get(extracted_key, []) if x and x not in seen]
+        memory[key] = (existing + new_items)[-cap:]
 
     _merge_list("lessons", "new_lessons", cap=100)
     _merge_list("known_endpoints", "new_endpoints", cap=500)
