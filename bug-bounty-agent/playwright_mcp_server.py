@@ -32,7 +32,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 try:
     from playwright.sync_api import sync_playwright, Page, Browser, BrowserContext
@@ -68,13 +68,17 @@ def _init_browser():
 
 
 def _handle_route(sid: str, route, request) -> None:
-    """Abort out-of-scope top-level navigation requests before they are
-    sent — the actual enforcement for click/fill/submit_form/evaluate_js.
-    See browser_agent.py's `_handle_route` for why a post-action URL check
-    alone is not enough (the request already went out, and JS/delayed
-    redirects commit after the triggering call returns). Only top-level
-    navigations are blocked; sub-resource requests an in-scope page loads
-    are left alone.
+    """Enforce scope at the network layer for every request this context
+    makes — the actual enforcement for click/fill/submit_form/evaluate_js
+    (and, as a backstop, _nav). See browser_agent.py's `_handle_route` for
+    the full rationale: a post-action URL check alone is not enough (the
+    request already went out, and JS/delayed redirects commit after the
+    triggering call returns), and an in-scope URL that HTTP-redirects
+    elsewhere must be checked hop by hop, since Playwright's route handler
+    only sees the first URL of a redirecting navigation. Non-navigation
+    requests (fetch/XHR/sendBeacon/Image/iframe/etc.) are scope-checked
+    directly, since evaluate_js can use any of them to reach an
+    out-of-scope host without ever navigating the tracked page.
     """
     try:
         if request.is_navigation_request():
@@ -88,10 +92,13 @@ def _handle_route(sid: str, route, request) -> None:
                 # is_navigation_request() instead. That first request is
                 # always the new page's main-frame navigation.
                 is_main_frame = True
-            if is_main_frame and not _in_scope(request.url):
-                _blocked_nav[sid] = request.url
-                route.abort()
+            if is_main_frame:
+                _serve_scoped_navigation(sid, route, request)
                 return
+        if not _in_scope(request.url):
+            _blocked_nav[sid] = request.url
+            route.abort()
+            return
     except Exception:
         pass
     try:
@@ -101,6 +108,39 @@ def _handle_route(sid: str, route, request) -> None:
         route.fallback()
     except Exception:
         pass
+
+
+def _serve_scoped_navigation(sid: str, route, request) -> None:
+    """Follow a main-frame navigation's HTTP redirect chain one hop at a
+    time, checking scope before every hop is actually requested. See
+    browser_agent.py's `_serve_scoped_navigation` for the full rationale.
+    """
+    url = request.url
+    for _ in range(10):
+        if not _in_scope(url):
+            _blocked_nav[sid] = url
+            route.abort()
+            return
+        try:
+            response = route.fetch(url=url, max_redirects=0)
+        except Exception:
+            _blocked_nav[sid] = url
+            try:
+                route.abort()
+            except Exception:
+                pass
+            return
+        if response.status in (301, 302, 303, 307, 308):
+            location = response.headers.get("location")
+            if not location:
+                route.fulfill(response=response)
+                return
+            url = urljoin(url, location)
+            continue
+        route.fulfill(response=response)
+        return
+    _blocked_nav[sid] = url
+    route.abort()
 
 
 def _ensure_session(sid: str = "default"):

@@ -46,7 +46,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import anthropic
 import requests
@@ -498,14 +498,24 @@ class BrowserExecutor:
         return False
 
     async def _handle_route(self, session_id: str, route, request) -> None:
-        """Abort out-of-scope top-level navigation requests before they are
-        sent. This is what actually enforces scope for click/fill/
-        submit_form/evaluate_js: the request itself (including a form POST
-        body or cookies) never leaves, instead of being allowed through and
-        only noticed afterwards. Only top-level (main-frame) navigations are
-        checked — sub-resource requests (scripts, images, iframes such as a
-        captcha widget) a normal in-scope page loads are left alone so
-        in-scope behavior is unaffected.
+        """Enforce scope at the network layer for every request this
+        context makes — the actual enforcement for click/fill/submit_form/
+        evaluate_js (and, as a backstop, navigate): the request itself
+        (including a form POST body or cookies) never leaves, instead of
+        being allowed through and only noticed afterwards.
+
+        Two cases:
+        - A main-frame navigation can hop through an HTTP redirect chain
+          (an in-scope URL that 302s elsewhere) or a `target=_blank` popup.
+          `_serve_scoped_navigation` checks every hop before it is actually
+          requested, because Playwright's route handler only sees the
+          *first* URL of a redirecting navigation — a plain fallback() here
+          would let an in-scope open redirect carry the browser straight to
+          an out-of-scope host without this handler ever seeing it again.
+        - Any other request (fetch/XHR/sendBeacon/Image/script/iframe/etc.)
+          is what evaluate_js (or a page's own JS) can use to reach an
+          out-of-scope host without ever navigating the tracked page at
+          all, so it is scope-checked directly and aborted if out of scope.
         """
         try:
             if request.is_navigation_request():
@@ -520,10 +530,13 @@ class BrowserExecutor:
                     # request is always the new page's main-frame
                     # navigation, so treat it as one.
                     is_main_frame = True
-                if is_main_frame and not self._is_in_scope(request.url):
-                    self.blocked_nav[session_id] = request.url
-                    await route.abort()
+                if is_main_frame:
+                    await self._serve_scoped_navigation(session_id, route, request)
                     return
+            if not self._is_in_scope(request.url):
+                self.blocked_nav[session_id] = request.url
+                await route.abort()
+                return
         except Exception:
             pass
         try:
@@ -534,6 +547,44 @@ class BrowserExecutor:
             await route.fallback()
         except Exception:
             pass
+
+    async def _serve_scoped_navigation(self, session_id: str, route, request) -> None:
+        """Follow a main-frame navigation's HTTP redirect chain one hop at
+        a time, checking scope before every hop is actually requested.
+
+        `route.fetch(max_redirects=0)` performs the real request itself but
+        hands back the raw 3xx response instead of following it, so this
+        code — not the browser's network stack — decides whether the next
+        hop is allowed before it is ever sent. The final in-scope response
+        is handed to the browser with `route.fulfill()`.
+        """
+        url = request.url
+        for _ in range(10):
+            if not self._is_in_scope(url):
+                self.blocked_nav[session_id] = url
+                await route.abort()
+                return
+            try:
+                response = await route.fetch(url=url, max_redirects=0)
+            except Exception:
+                self.blocked_nav[session_id] = url
+                try:
+                    await route.abort()
+                except Exception:
+                    pass
+                return
+            if response.status in (301, 302, 303, 307, 308):
+                location = response.headers.get("location")
+                if not location:
+                    await route.fulfill(response=response)
+                    return
+                url = urljoin(url, location)
+                continue
+            await route.fulfill(response=response)
+            return
+        # Too many redirect hops: fail closed rather than keep following.
+        self.blocked_nav[session_id] = url
+        await route.abort()
 
     async def _revert_if_out_of_scope(self) -> Optional[str]:
         """Check scope after an action that can move the current page
