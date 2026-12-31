@@ -53,6 +53,7 @@ _contexts: dict[str, BrowserContext] = {}
 _pages: dict[str, Page] = {}
 _current: str = "default"
 _net_log: dict[str, list] = {}
+_blocked_nav: dict[str, Optional[str]] = {}
 
 
 def _init_browser():
@@ -66,6 +67,42 @@ def _init_browser():
     return True
 
 
+def _handle_route(sid: str, route, request) -> None:
+    """Abort out-of-scope top-level navigation requests before they are
+    sent — the actual enforcement for click/fill/submit_form/evaluate_js.
+    See browser_agent.py's `_handle_route` for why a post-action URL check
+    alone is not enough (the request already went out, and JS/delayed
+    redirects commit after the triggering call returns). Only top-level
+    navigations are blocked; sub-resource requests an in-scope page loads
+    are left alone.
+    """
+    try:
+        if request.is_navigation_request():
+            is_main_frame = True
+            try:
+                frame = request.frame
+                is_main_frame = frame is not None and frame == frame.page.main_frame
+            except Exception:
+                # A popup's first request (target=_blank / window.open) has
+                # no frame yet — Playwright raises here and says to rely on
+                # is_navigation_request() instead. That first request is
+                # always the new page's main-frame navigation.
+                is_main_frame = True
+            if is_main_frame and not _in_scope(request.url):
+                _blocked_nav[sid] = request.url
+                route.abort()
+                return
+    except Exception:
+        pass
+    try:
+        # fallback() (not continue_()) so any other route registered on
+        # this context still gets a chance to handle the request;
+        # continue_() would send it straight to the real network instead.
+        route.fallback()
+    except Exception:
+        pass
+
+
 def _ensure_session(sid: str = "default"):
     if sid not in _contexts:
         ctx = _browser.new_context(
@@ -73,6 +110,8 @@ def _ensure_session(sid: str = "default"):
             ignore_https_errors=True,
             user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
         )
+        _blocked_nav[sid] = None
+        ctx.route("**/*", lambda route, request: _handle_route(sid, route, request))
         page = ctx.new_page()
         _net_log[sid] = []
 
@@ -143,17 +182,28 @@ def _screenshot() -> dict:
 
 
 def _revert_if_out_of_scope() -> Optional[str]:
-    """Re-check scope after an action that can move the current page
+    """Check scope after an action that can move the current page
     (click-triggered navigation, form submission, JS-driven redirects).
 
-    `_nav` validates its target before going there, but click, fill,
-    submit_form and evaluate_js can land the page on an out-of-scope
-    origin with no explicit URL to check up front. Called right after
-    those actions, this re-validates the page's current URL and, if it
-    left scope, tries to navigate back so the session never keeps
-    operating on an unauthorized host. Returns an error message when the
-    page left scope, or None when it is still in scope.
+    `_nav` validates its target before going there. Every other
+    navigation-capable action is enforced by `_handle_route` aborting any
+    out-of-scope top-level navigation request at the network layer as it
+    happens, so by the time this runs the page never actually reached an
+    out-of-scope origin. This reports that outcome back to the caller
+    (consuming `_blocked_nav`) and, as a defense-in-depth backstop, still
+    reverts if the page's current URL is somehow out of scope.
     """
+    blocked_url = _blocked_nav.get(_current)
+    if blocked_url:
+        _blocked_nav[_current] = None
+        # The aborted navigation can still leave the page on an error page
+        # (e.g. chrome-error://chromewebdata/) rather than where it started.
+        if not _in_scope(_page().url):
+            try:
+                _page().go_back(wait_until="domcontentloaded", timeout=5000)
+            except Exception:
+                pass
+        return f"Out of scope: {blocked_url} — navigation blocked"
     url = _page().url
     if _in_scope(url):
         return None
@@ -181,6 +231,7 @@ def _click(selector: str) -> dict:
 
 def _fill(selector: str, value: str) -> dict:
     _page().fill(selector, value, timeout=5000)
+    _page().wait_for_timeout(500)
     scope_error = _revert_if_out_of_scope()
     if scope_error:
         return {"error": scope_error}
@@ -189,6 +240,11 @@ def _fill(selector: str, value: str) -> dict:
 
 def _js(code: str) -> dict:
     result = _page().evaluate(code)
+    # See browser_agent.py's evaluate_js: a `window.location = ...`
+    # assignment returns immediately, before the driver even learns the
+    # resulting navigation request exists — give `_handle_route` (and
+    # `_blocked_nav`) a moment to catch up before checking.
+    _page().wait_for_timeout(500)
     scope_error = _revert_if_out_of_scope()
     if scope_error:
         return {"error": scope_error}

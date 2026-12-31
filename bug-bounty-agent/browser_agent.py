@@ -401,6 +401,7 @@ class BrowserExecutor:
         self.pages: dict[str, Page] = {}
         self.current_session = "default"
         self.network_logs: dict[str, list[dict]] = {}
+        self.blocked_nav: dict[str, Optional[str]] = {}
         self.intercept_next = False
         self.intercepted: Optional[dict] = None
         self.ss_dir = output_dir / "browser_screenshots"
@@ -420,6 +421,24 @@ class BrowserExecutor:
             user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
             ignore_https_errors=True,
         )
+        self.blocked_nav[session_id] = None
+
+        async def route_handler(route, request):
+            await self._handle_route(session_id, route, request)
+
+        # Block out-of-scope top-level navigations at the network layer
+        # itself (not after the fact). A check performed after click/fill/
+        # submit_form/evaluate_js runs too late: by the time it runs, the
+        # out-of-scope request (GET, or a form POST with its body) has
+        # already gone out, and a JS-driven `window.location` assignment or
+        # a delayed `setTimeout` redirect commits its navigation after the
+        # triggering call already returned, so a post-hoc URL check can miss
+        # it entirely. Routing applies context-wide, so this also covers
+        # `target=_blank` popups opened from an in-scope page. `navigate`
+        # keeps its own pre-check (cheap, no network round trip for an
+        # obviously out-of-scope target), and this route is the backstop
+        # that actually enforces the invariant for every other action.
+        await ctx.route("**/*", route_handler)
         page = await ctx.new_page()
         self.network_logs[session_id] = []
 
@@ -478,18 +497,71 @@ class BrowserExecutor:
                 return True
         return False
 
+    async def _handle_route(self, session_id: str, route, request) -> None:
+        """Abort out-of-scope top-level navigation requests before they are
+        sent. This is what actually enforces scope for click/fill/
+        submit_form/evaluate_js: the request itself (including a form POST
+        body or cookies) never leaves, instead of being allowed through and
+        only noticed afterwards. Only top-level (main-frame) navigations are
+        checked — sub-resource requests (scripts, images, iframes such as a
+        captcha widget) a normal in-scope page loads are left alone so
+        in-scope behavior is unaffected.
+        """
+        try:
+            if request.is_navigation_request():
+                is_main_frame = True
+                try:
+                    frame = request.frame
+                    is_main_frame = frame is not None and frame == frame.page.main_frame
+                except Exception:
+                    # A popup's first request (target=_blank / window.open)
+                    # has no frame yet — Playwright raises here and says to
+                    # rely on is_navigation_request() instead. That first
+                    # request is always the new page's main-frame
+                    # navigation, so treat it as one.
+                    is_main_frame = True
+                if is_main_frame and not self._is_in_scope(request.url):
+                    self.blocked_nav[session_id] = request.url
+                    await route.abort()
+                    return
+        except Exception:
+            pass
+        try:
+            # fallback() (not continue_()) so any other route registered on
+            # this context — e.g. a test's local content server — still
+            # gets a chance to handle the request; continue_() would send
+            # it straight to the real network instead.
+            await route.fallback()
+        except Exception:
+            pass
+
     async def _revert_if_out_of_scope(self) -> Optional[str]:
-        """Re-check scope after an action that can move the current page
+        """Check scope after an action that can move the current page
         (click-triggered navigation, form submission, JS-driven redirects).
 
-        `navigate` validates its target before it goes there, but click,
-        fill, submit_form and evaluate_js can land the page on an
-        out-of-scope origin with no explicit URL to check up front. Called
-        right after those actions, this re-validates `self._page.url` and,
-        if it left scope, tries to navigate back so the session never keeps
-        operating on an unauthorized host. Returns an error message when the
-        page left scope, or None when it is still in scope.
+        `navigate` validates its target before it goes there. Every other
+        navigation-capable action is enforced by `_handle_route` aborting
+        any out-of-scope top-level navigation request at the network layer
+        as it happens, so by the time this runs the page never actually
+        reached an out-of-scope origin. This reports that outcome back to
+        the caller (consuming `blocked_nav`) and, as a defense-in-depth
+        backstop for anything the route handler didn't catch, still reverts
+        if `self._page.url` itself is somehow out of scope.
         """
+        session_id = self.current_session
+        blocked_url = self.blocked_nav.get(session_id)
+        if blocked_url:
+            self.blocked_nav[session_id] = None
+            # The aborted navigation can still leave the main frame on an
+            # error page (e.g. chrome-error://chromewebdata/) rather than
+            # where it started. Go back so the session keeps operating on
+            # the last known-good, in-scope page instead of a dead one.
+            if not self._is_in_scope(self._page.url):
+                try:
+                    await self._page.go_back(wait_until="domcontentloaded", timeout=5000)
+                except Exception:
+                    pass
+            return f"Out of scope: {blocked_url} — navigation blocked"
         url = self._page.url
         if self._is_in_scope(url):
             return None
@@ -546,6 +618,7 @@ class BrowserExecutor:
             elif tool_name == "fill":
                 sel, value = tool_input["selector"], tool_input["value"]
                 await self._page.fill(sel, value, timeout=5000)
+                await self._page.wait_for_timeout(500)
                 scope_error = await self._revert_if_out_of_scope()
                 if scope_error:
                     return {"error": scope_error}
@@ -561,6 +634,13 @@ class BrowserExecutor:
 
             elif tool_name == "evaluate_js":
                 result = await self._page.evaluate(tool_input["code"])
+                # A `window.location = ...` assignment returns the assigned
+                # string immediately, before the browser driver is told the
+                # resulting navigation request even exists — `_handle_route`
+                # (and therefore `blocked_nav`) needs a moment to catch up,
+                # the same way click/submit_form already wait before their
+                # post-action scope check.
+                await self._page.wait_for_timeout(500)
                 scope_error = await self._revert_if_out_of_scope()
                 if scope_error:
                     return {"error": scope_error}
