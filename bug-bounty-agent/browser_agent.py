@@ -406,8 +406,14 @@ def _build_host_resolver_rules(scope: dict) -> str:
     Chromium never sent WebSocket handshakes from it at all (F-4038 round 3
     adversary review). Blocking at the DNS layer instead lets the browser
     handle every in-scope request/redirect/WebSocket exactly like a real
-    browser would, while still making an out-of-scope host simply
-    unreachable.
+    browser would, while still making an out-of-scope host unreachable for
+    everything that goes through DNS resolution.
+
+    This is only one of two layers (see `_chromium_launch_args`): WebRTC
+    ICE (STUN/TURN) sends UDP straight to a literal IP and never asks the
+    resolver, so these rules alone do not cover it (F-4038 round 5
+    adversary review) — the WebRTC IP-handling policy flag is the other
+    layer, for that one channel.
 
     Rule evaluation is first-match-wins, so order matters:
       1. explicitly excluded hosts/subdomains map to `~NOTFOUND` first, so
@@ -438,6 +444,39 @@ def _build_host_resolver_rules(scope: dict) -> str:
     return ", ".join(rules)
 
 
+def _chromium_launch_args(scope: dict) -> list[str]:
+    """Chromium launch args that enforce browser-tool scope at the process
+    level (F-4038 ADR 0004). Two layers, since no single Chromium flag
+    covers every network channel a page or evaluate_js can reach:
+
+      1. `--host-resolver-rules` (see `_build_host_resolver_rules`): blocks
+         DNS resolution for out-of-scope hosts, covering every name- or
+         IP-addressed HTTP(S), WebSocket and redirect request.
+      2. `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`:
+         WebRTC ICE gathering (STUN/TURN) sends UDP straight to a literal
+         IP and never asks the resolver, so rule 1 alone does not stop
+         `evaluate_js` from using `RTCPeerConnection` to send packets to
+         any out-of-scope IP/port (F-4038 round 5 adversary review). This
+         flag forces WebRTC to go through a configured proxy instead of
+         sending non-proxied UDP directly; since no workflow here
+         configures a WebRTC proxy, in-scope WebRTC targets become
+         unreachable too — an accepted trade-off (see ADR 0004), since
+         nothing in this repo uses WebRTC.
+
+    Both layers are required to make an out-of-scope host actually
+    unreachable "for any tool": dropping either one reopens a channel the
+    other does not cover. Any future browser channel that can reach the
+    network without a DNS lookup needs its own launch-level block added
+    here, plus a real-Chromium regression test.
+    """
+    return [
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        f"--host-resolver-rules={_build_host_resolver_rules(scope)}",
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    ]
+
+
 class BrowserExecutor:
     """Manages Playwright browser state and executes tool calls from Claude."""
 
@@ -458,21 +497,17 @@ class BrowserExecutor:
 
     async def setup(self):
         self.playwright = await async_playwright().start()
-        # Block out-of-scope hosts at the DNS layer itself, before any
-        # per-context routing even sees a request. See
-        # `_build_host_resolver_rules` for why: that function's docstring
-        # has the full rationale (it replaced a route.fetch()+
-        # route.fulfill() redirect-chain emulation that broke page.url and
-        # WebSockets). This applies browser-process-wide, covering every
-        # context/session with the one scope this executor was given.
-        host_resolver_rules = _build_host_resolver_rules(self.scope)
+        # Block out-of-scope hosts at the browser-process level itself,
+        # before any per-context routing even sees a request. See
+        # `_chromium_launch_args` for why: that function's docstring has
+        # the full rationale (it replaced a route.fetch()+route.fulfill()
+        # redirect-chain emulation that broke page.url and WebSockets, and
+        # adds the WebRTC UDP policy that DNS-layer rules alone miss).
+        # This applies browser-process-wide, covering every context/
+        # session with the one scope this executor was given.
         self.browser = await self.playwright.chromium.launch(
             headless=True,
-            args=[
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                f"--host-resolver-rules={host_resolver_rules}",
-            ],
+            args=_chromium_launch_args(self.scope),
         )
         await self._new_context("default")
 
@@ -562,13 +597,15 @@ class BrowserExecutor:
         (click-triggered navigation, form submission, JS-driven redirects).
 
         `navigate` validates its target before it goes there. Every other
-        navigation-capable action is enforced by the browser-wide
-        `--host-resolver-rules` set up in `setup()`: an out-of-scope host
-        is simply unreachable, so by the time this runs an out-of-scope
-        navigation has already failed (net::ERR_NAME_NOT_RESOLVED or
-        similar) rather than completed, typically leaving the main frame
-        on an error page (e.g. chrome-error://chromewebdata/) instead of
-        wherever it started. This reports that outcome back to the caller
+        navigation-capable action is enforced by the browser-wide launch
+        args from `_chromium_launch_args` set up in `setup()`: an
+        out-of-scope host is unreachable for any name- or IP-addressed
+        HTTP(S)/WebSocket/redirect request (the `--host-resolver-rules`
+        layer), so by the time this runs an out-of-scope navigation has
+        already failed (net::ERR_NAME_NOT_RESOLVED or similar) rather than
+        completed, typically leaving the main frame on an error page (e.g.
+        chrome-error://chromewebdata/) instead of wherever it started.
+        This reports that outcome back to the caller
         (consuming `blocked_nav`, populated by the `requestfailed` listener
         in `_new_context`) and, as a defense-in-depth backstop for anything
         that listener didn't catch, still reverts if `self._page.url`

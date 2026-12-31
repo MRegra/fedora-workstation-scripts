@@ -62,9 +62,16 @@ def _build_host_resolver_rules() -> Optional[str]:
     browser_agent.py's `_build_host_resolver_rules` for the full
     rationale: blocking at the DNS layer replaces a route.fetch()+
     route.fulfill() redirect-chain emulation that broke page.url and
-    WebSockets, and it covers every tool (navigate, HTTP redirects, click,
-    form submit, a delayed JS redirect, evaluate_js's
-    fetch/XHR/sendBeacon/Image.src, and WebSockets) uniformly.
+    WebSockets, and it covers every name- or IP-addressed HTTP(S) and
+    WebSocket request, and every redirect, uniformly across every tool
+    (navigate, click, form submit, a delayed JS redirect, evaluate_js's
+    fetch/XHR/sendBeacon/Image.src).
+
+    This is only one of two layers (see `_launch_args`): WebRTC ICE
+    (STUN/TURN) sends UDP straight to a literal IP and never asks the
+    resolver, so these rules alone do not cover it (F-4038 round 5
+    adversary review) — the WebRTC IP-handling policy flag is the other
+    layer, for that one channel.
 
     Unlike browser_agent.py's scope, `ALLOWED_DOMAINS` has no exclude list
     and (per `_in_scope` below) a non-wildcard entry also allows its
@@ -85,17 +92,32 @@ def _build_host_resolver_rules() -> Optional[str]:
     return ", ".join(rules)
 
 
+def _launch_args() -> list[str]:
+    """Chromium launch args that enforce browser-tool scope at the process
+    level (F-4038 ADR 0004), mirroring browser_agent.py's
+    `_chromium_launch_args`. When `ALLOWED_DOMAINS` is set this returns
+    `--no-sandbox`, the `--host-resolver-rules` from
+    `_build_host_resolver_rules` and
+    `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` (the
+    WebRTC UDP layer that the resolver rules alone miss — see
+    `_build_host_resolver_rules`). When `ALLOWED_DOMAINS` is empty, this
+    returns only `--no-sandbox`, preserving "no restriction configured".
+    """
+    args = ["--no-sandbox"]
+    host_resolver_rules = _build_host_resolver_rules()
+    if host_resolver_rules:
+        args.append(f"--host-resolver-rules={host_resolver_rules}")
+        args.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+    return args
+
+
 def _init_browser():
     global _pw, _browser
     if not _HAS_PW:
         return False
     if _browser is None:
         _pw = sync_playwright().start()
-        args = ["--no-sandbox"]
-        host_resolver_rules = _build_host_resolver_rules()
-        if host_resolver_rules:
-            args.append(f"--host-resolver-rules={host_resolver_rules}")
-        _browser = _pw.chromium.launch(headless=HEADLESS, args=args)
+        _browser = _pw.chromium.launch(headless=HEADLESS, args=_launch_args())
     return True
 
 
@@ -196,10 +218,12 @@ def _revert_if_out_of_scope() -> Optional[str]:
     (click-triggered navigation, form submission, JS-driven redirects).
 
     `_nav` validates its target before going there. Every other
-    navigation-capable action is enforced by the browser-wide
-    `--host-resolver-rules` set up in `_init_browser`: an out-of-scope host
-    is simply unreachable, so by the time this runs an out-of-scope
-    navigation has already failed rather than completed. This reports that
+    navigation-capable action is enforced by the browser-wide launch args
+    from `_launch_args` set up in `_init_browser`: an out-of-scope host is
+    unreachable for any name- or IP-addressed HTTP(S)/WebSocket/redirect
+    request (the `--host-resolver-rules` layer), so by the time this runs
+    an out-of-scope navigation has already failed rather than completed.
+    This reports that
     outcome back to the caller (consuming `_blocked_nav`, populated by the
     `requestfailed` listener in `_ensure_session`) and, as a
     defense-in-depth backstop, still reverts if the page's current URL is

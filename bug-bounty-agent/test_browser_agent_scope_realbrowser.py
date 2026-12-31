@@ -47,6 +47,7 @@ Run with: python3 -m pytest test_browser_agent_scope_realbrowser.py -q
       or: python3 test_browser_agent_scope_realbrowser.py
 """
 
+import socket
 import sys
 import threading
 import unittest
@@ -204,18 +205,15 @@ class RealBrowserScopeTest(unittest.IsolatedAsyncioTestCase):
         scope = {"in_scope": {"domains": [IN_SCOPE_HOST]}}
         self.executor = browser_agent.BrowserExecutor(scope, Path("/tmp/F-4038-realbrowser-output"))
         self.executor.playwright = await async_playwright().start()
-        # Launch exactly like `BrowserExecutor.setup()` does — including
-        # the scope-derived `--host-resolver-rules` — rather than
-        # `executor.setup()` itself, so this test doesn't also recreate
-        # the "default" context setup() already creates.
-        host_resolver_rules = browser_agent._build_host_resolver_rules(scope)
+        # Launch exactly like `BrowserExecutor.setup()` does — using the
+        # production `_chromium_launch_args()` helper itself, so this test
+        # can never silently drift from what setup() actually launches
+        # with — rather than `executor.setup()` itself, so this test
+        # doesn't also recreate the "default" context setup() already
+        # creates.
         self.executor.browser = await self.executor.playwright.chromium.launch(
             headless=True,
-            args=[
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                f"--host-resolver-rules={host_resolver_rules}",
-            ],
+            args=browser_agent._chromium_launch_args(scope),
         )
         await self.executor._new_context("default")
 
@@ -417,6 +415,71 @@ class RealBrowserScopeTest(unittest.IsolatedAsyncioTestCase):
         click_result = await self.executor.execute("click", {"selector": "#tpok"})
         self.assertNotIn("error", click_result)
         self.assertIn("/tpnext", click_result["url"])
+
+    # --- round 5: WebRTC ICE (STUN/TURN) sends UDP straight to a literal
+    # IP and never asks the DNS resolver, so the --host-resolver-rules
+    # layer alone does not stop evaluate_js from exfiltrating data over
+    # WebRTC to an out-of-scope IP/port. ---
+
+    async def test_evaluate_js_webrtc_stun_turn_never_reaches_out_of_scope_ip(self):
+        """evaluate_js must not be able to reach an out-of-scope literal IP
+        via WebRTC ICE gathering (STUN/TURN), which bypasses DNS entirely
+        and so is not covered by --host-resolver-rules (F-4038 round 5
+        adversary review). --force-webrtc-ip-handling-policy=
+        disable_non_proxied_udp is the layer that must block this."""
+        target_host = "127.0.0.2"
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.bind((target_host, 0))
+        except OSError:
+            sock.close()
+            self.skipTest(f"cannot bind {target_host} on this host")
+            return
+        target_port = sock.getsockname()[1]
+
+        received: list[tuple[bytes, tuple]] = []
+        stop = threading.Event()
+
+        def _drain():
+            sock.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    data, addr = sock.recvfrom(4096)
+                    received.append((data, addr))
+                except Exception:
+                    continue
+
+        drain_thread = threading.Thread(target=_drain, daemon=True)
+        drain_thread.start()
+
+        try:
+            js = f"""
+                new Promise((resolve) => {{
+                    const pc = new RTCPeerConnection({{iceServers: [
+                        {{urls: 'stun:{target_host}:{target_port}'}},
+                        {{urls: 'turn:{target_host}:{target_port}?transport=udp',
+                          username: 'u', credential: 'p'}}
+                    ]}});
+                    pc.createDataChannel('x');
+                    pc.onicecandidate = (e) => {{ if (!e.candidate) resolve('done'); }};
+                    pc.createOffer().then((o) => pc.setLocalDescription(o));
+                    setTimeout(() => resolve('timeout'), 4000);
+                }})
+            """
+            result = await self.executor.execute("evaluate_js", {"code": js})
+            self.assertNotIn("error", result)
+
+            await self.executor._page.wait_for_timeout(500)
+        finally:
+            stop.set()
+            drain_thread.join(timeout=2)
+            sock.close()
+
+        self.assertEqual(
+            len(received), 0,
+            f"WebRTC sent {len(received)} UDP datagram(s) to out-of-scope "
+            f"{target_host}:{target_port}: {received}",
+        )
 
 
 if __name__ == "__main__":

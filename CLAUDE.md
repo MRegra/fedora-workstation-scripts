@@ -83,6 +83,15 @@ pinned to full commit SHAs with a `# vX.Y` comment.
 - `scope.yaml` and `memory/*.json` hold program-specific bug bounty data
   (targets, findings, submission status) — never commit real values; only
   `scope.example.yaml` is tracked.
+- Browser-tool scope (`navigate`/click/fill/submit_form/evaluate_js) is
+  enforced by the Chromium launch args from
+  `browser_agent._chromium_launch_args` / `playwright_mcp_server._launch_args`
+  (DNS-layer `--host-resolver-rules` plus the WebRTC UDP policy
+  `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`) — never remove
+  them or fall back to route interception or post-action-only scope checks;
+  both were tried and broke (F-4038 rounds 1-4). A new browser network
+  channel that doesn't go through DNS needs its own launch-level block and a
+  real-Chromium test. See `docs/adr/0004-browser-scope-enforced-by-chromium-launch-policy.md`.
 
 ## Where tests live
 
@@ -142,6 +151,17 @@ scripts. The CI safety net (`smoke` job in `.github/workflows/ci.yml`) is:
   the session, so a lost `tool_result` doesn't crash the next API call and
   drop every finding collected so far). Stdlib `unittest`, run manually — not
   wired into CI yet.
+- `bug-bounty-agent/test_browser_agent_scope.py` and
+  `bug-bounty-agent/test_browser_agent_scope_realbrowser.py` (regression
+  guards for F-4038: browser-tool scope enforcement — click/fill/
+  submit_form/evaluate_js must not be able to leave the authorized scope,
+  including via HTTP redirects, delayed JS redirects, popups and WebRTC
+  STUN/TURN). The first drives `BrowserExecutor` against a fake Playwright
+  page; the second drives a real headless Chromium instance against a real
+  local HTTP server and asserts the out-of-scope request/packet itself never
+  arrives. Run manually with
+  `uv run --python .venv pytest bug-bounty-agent -q -p no:cacheprovider`
+  (needs `playwright`'s Chromium browser installed) — not wired into CI yet.
 
 `shellcheck` and `gitleaks` run on every push/PR via CI (see above). The
 Python side (`bug-bounty-agent/`, `local-ai-agent/`) has three stdlib

@@ -30,6 +30,7 @@ import unittest
 from pathlib import Path
 
 import browser_agent
+import playwright_mcp_server
 
 
 class _FakeKeyboard:
@@ -167,6 +168,61 @@ class ScopeEnforcedAfterActionTest(unittest.TestCase):
 
         js_result = asyncio.run(executor.execute("evaluate_js", {"code": "1 + 1"}))
         self.assertNotIn("error", js_result)
+
+
+class ChromiumLaunchArgsWebRtcTest(unittest.TestCase):
+    """F-4038 round 5: host-resolver-rules alone does not stop WebRTC ICE
+    (STUN/TURN) from sending UDP straight to a literal out-of-scope IP —
+    `_chromium_launch_args` must also carry the WebRTC IP-handling policy
+    flag, alongside the resolver rules."""
+
+    def test_browser_agent_chromium_launch_args_has_webrtc_and_resolver_rules(self):
+        scope = {"in_scope": {"domains": ["example.com"]}}
+        args = browser_agent._chromium_launch_args(scope)
+
+        self.assertTrue(
+            any(a == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" for a in args),
+            f"missing WebRTC UDP policy flag: {args}",
+        )
+        self.assertTrue(
+            any(a.startswith("--host-resolver-rules=") for a in args),
+            f"missing host-resolver-rules flag: {args}",
+        )
+
+    def test_playwright_mcp_server_launch_args_with_allowed_domains(self):
+        original = playwright_mcp_server.ALLOWED_DOMAINS
+        try:
+            playwright_mcp_server.ALLOWED_DOMAINS = ["example.com"]
+            args = playwright_mcp_server._launch_args()
+        finally:
+            playwright_mcp_server.ALLOWED_DOMAINS = original
+
+        self.assertTrue(
+            any(a == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" for a in args),
+            f"missing WebRTC UDP policy flag: {args}",
+        )
+        self.assertTrue(
+            any(a.startswith("--host-resolver-rules=") for a in args),
+            f"missing host-resolver-rules flag: {args}",
+        )
+
+    def test_playwright_mcp_server_launch_args_without_allowed_domains(self):
+        original = playwright_mcp_server.ALLOWED_DOMAINS
+        try:
+            playwright_mcp_server.ALLOWED_DOMAINS = []
+            args = playwright_mcp_server._launch_args()
+        finally:
+            playwright_mcp_server.ALLOWED_DOMAINS = original
+
+        self.assertFalse(
+            any(a == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" for a in args),
+            f"WebRTC UDP policy flag should not be set with no restriction configured: {args}",
+        )
+        self.assertFalse(
+            any(a.startswith("--host-resolver-rules=") for a in args),
+            f"host-resolver-rules should not be set with no restriction configured: {args}",
+        )
+        self.assertIn("--no-sandbox", args)
 
 
 if __name__ == "__main__":
