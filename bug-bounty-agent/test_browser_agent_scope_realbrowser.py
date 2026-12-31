@@ -102,6 +102,24 @@ def _pages(port: int) -> dict:
         "/popup": (200, "text/html", "<html><body>OFFSCOPE</body></html>"),
         "/submit": (200, "text/html", "<html><body>OFFSCOPE submitted</body></html>"),
         "/exfil": (200, "text/plain", "received"),
+        # --- round 4: an in-scope 302 must not corrupt page.url/relative
+        # links, in-scope WebSockets must still work, and an aborted
+        # out-of-scope sub-resource must not make the *next* in-scope
+        # action look like a blocked navigation.
+        "/login": (302, None, "", f"http://{inp}/app/home"),
+        "/app/home": (200, "text/html", """
+            <html><body>home<a id="rel" href="settings">settings</a></body></html>
+        """),
+        "/settings": (200, "text/html", "<html><body>settings page</body></html>"),
+        "/thirdparty": (200, "text/html", f"""
+            <html><body>has a third-party image
+              <img src="http://{out}/analytics.png">
+              <a id="tpok" href="http://{inp}/tpnext">still in scope</a>
+            </body></html>
+        """),
+        "/tpnext": (200, "text/html", "<html><body>tp next page</body></html>"),
+        "/analytics.png": (200, "image/png", b"\x89PNG\r\n"),
+        "/ws": (101, None, "", None),
     }
 
 
@@ -186,8 +204,18 @@ class RealBrowserScopeTest(unittest.IsolatedAsyncioTestCase):
         scope = {"in_scope": {"domains": [IN_SCOPE_HOST]}}
         self.executor = browser_agent.BrowserExecutor(scope, Path("/tmp/F-4038-realbrowser-output"))
         self.executor.playwright = await async_playwright().start()
+        # Launch exactly like `BrowserExecutor.setup()` does — including
+        # the scope-derived `--host-resolver-rules` — rather than
+        # `executor.setup()` itself, so this test doesn't also recreate
+        # the "default" context setup() already creates.
+        host_resolver_rules = browser_agent._build_host_resolver_rules(scope)
         self.executor.browser = await self.executor.playwright.chromium.launch(
-            headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"],
+            headless=True,
+            args=[
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                f"--host-resolver-rules={host_resolver_rules}",
+            ],
         )
         await self.executor._new_context("default")
 
@@ -322,6 +350,73 @@ class RealBrowserScopeTest(unittest.IsolatedAsyncioTestCase):
             f"evaluate_js fetch reached the out-of-scope host: {self.server.requests_seen}",
         )
         self.assertNotEqual(result.get("result"), "sent")
+
+    # --- round 4: fixing the escape must not regress legitimate in-scope
+    # behaviour (the adversary's round-3 findings against the
+    # route.fetch()+route.fulfill() redirect emulation) ---
+
+    async def test_in_scope_redirect_preserves_url_and_relative_links(self):
+        """An in-scope 302 (e.g. /login -> /app/home) must leave
+        `page.url`/the document base on the *final* URL, not the original
+        one, so a relative link on the landed page resolves against the
+        right path. The old route.fetch()+route.fulfill() redirect
+        emulation committed the final body under the original request's
+        URL instead."""
+        result = await self.executor.execute("navigate", {"url": self.server.url(IN_SCOPE_HOST, "/login")})
+        self.assertNotIn("error", result)
+        self.assertIn("/app/home", result["url"])
+        resolved = await self.executor._page.evaluate(
+            "document.getElementById('rel').href"
+        )
+        # Relative to the real final URL /app/home, "settings" resolves
+        # to the sibling /app/settings. If page.url/the document base had
+        # stayed on the pre-redirect /login (the round-3 bug), it would
+        # have resolved to the top-level /settings instead.
+        self.assertIn("/app/settings", resolved)
+
+    async def test_in_scope_websocket_handshake_reaches_server(self):
+        """A WebSocket to an in-scope host must still have its handshake
+        sent. Serving in-scope documents via route.fulfill() made
+        Chromium never send WebSocket handshakes at all from them — this
+        asserts the handshake request itself reaches the server,
+        independent of whether this test's minimal handler completes the
+        upgrade."""
+        self.server.clear()
+        ws_url = f"ws://{IN_SCOPE_HOST}:{self.server.port}/ws"
+        await self.executor._page.evaluate(f"""
+            new Promise((resolve) => {{
+                const ws = new WebSocket('{ws_url}');
+                ws.onopen = () => resolve('open');
+                ws.onerror = () => resolve('error');
+                ws.onclose = () => resolve('closed');
+                setTimeout(() => resolve('timeout'), 2000);
+            }})
+        """)
+        self.assertTrue(
+            self._any_request_reached(f"{IN_SCOPE_HOST}:{self.server.port}/ws"),
+            f"in-scope WebSocket handshake never reached the server: {self.server.requests_seen}",
+        )
+
+    async def test_blocked_third_party_subresource_does_not_block_next_action(self):
+        """An in-scope page that happens to load a blocked, out-of-scope
+        sub-resource (analytics/CDN/font) must not make the *next*
+        in-scope action — click, fill, submit_form, evaluate_js — look
+        like a blocked navigation. The old per-request route handler set
+        `blocked_nav` for any aborted request, not just navigations, so
+        `_revert_if_out_of_scope` reported the next unrelated action as
+        'navigation blocked' and discarded its real result."""
+        await self.executor.execute("navigate", {"url": self.server.url(IN_SCOPE_HOST, "/thirdparty")})
+        await self.executor._page.wait_for_timeout(500)
+        self.assertFalse(
+            self._any_request_reached(OUT_OF_SCOPE_HOST),
+            "the third-party image must itself still be blocked",
+        )
+        result = await self.executor.execute("evaluate_js", {"code": "document.title || 'TP'"})
+        self.assertNotIn("error", result)
+        self.assertEqual(result.get("result"), "TP")
+        click_result = await self.executor.execute("click", {"selector": "#tpok"})
+        self.assertNotIn("error", click_result)
+        self.assertIn("/tpnext", click_result["url"])
 
 
 if __name__ == "__main__":

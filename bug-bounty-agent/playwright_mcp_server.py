@@ -32,7 +32,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 try:
     from playwright.sync_api import sync_playwright, Page, Browser, BrowserContext
@@ -56,91 +56,47 @@ _net_log: dict[str, list] = {}
 _blocked_nav: dict[str, Optional[str]] = {}
 
 
+def _build_host_resolver_rules() -> Optional[str]:
+    """Build a Chromium `--host-resolver-rules` value that blocks DNS
+    resolution for every host not in `ALLOWED_DOMAINS`. See
+    browser_agent.py's `_build_host_resolver_rules` for the full
+    rationale: blocking at the DNS layer replaces a route.fetch()+
+    route.fulfill() redirect-chain emulation that broke page.url and
+    WebSockets, and it covers every tool (navigate, HTTP redirects, click,
+    form submit, a delayed JS redirect, evaluate_js's
+    fetch/XHR/sendBeacon/Image.src, and WebSockets) uniformly.
+
+    Unlike browser_agent.py's scope, `ALLOWED_DOMAINS` has no exclude list
+    and (per `_in_scope` below) a non-wildcard entry also allows its
+    subdomains, so each entry needs both an exact and a `*.` EXCLUDE rule.
+    If `ALLOWED_DOMAINS` is empty, `_in_scope` treats everything as in
+    scope ("no restriction configured"), so no rules are returned either.
+    """
+    if not ALLOWED_DOMAINS:
+        return None
+    rules = []
+    for domain in ALLOWED_DOMAINS:
+        if domain.startswith("*."):
+            rules.append(f"EXCLUDE {domain}")
+        else:
+            rules.append(f"EXCLUDE {domain}")
+            rules.append(f"EXCLUDE *.{domain}")
+    rules.append("MAP * ~NOTFOUND")
+    return ", ".join(rules)
+
+
 def _init_browser():
     global _pw, _browser
     if not _HAS_PW:
         return False
     if _browser is None:
         _pw = sync_playwright().start()
-        _browser = _pw.chromium.launch(headless=HEADLESS,
-                                        args=["--no-sandbox"])
+        args = ["--no-sandbox"]
+        host_resolver_rules = _build_host_resolver_rules()
+        if host_resolver_rules:
+            args.append(f"--host-resolver-rules={host_resolver_rules}")
+        _browser = _pw.chromium.launch(headless=HEADLESS, args=args)
     return True
-
-
-def _handle_route(sid: str, route, request) -> None:
-    """Enforce scope at the network layer for every request this context
-    makes — the actual enforcement for click/fill/submit_form/evaluate_js
-    (and, as a backstop, _nav). See browser_agent.py's `_handle_route` for
-    the full rationale: a post-action URL check alone is not enough (the
-    request already went out, and JS/delayed redirects commit after the
-    triggering call returns), and an in-scope URL that HTTP-redirects
-    elsewhere must be checked hop by hop, since Playwright's route handler
-    only sees the first URL of a redirecting navigation. Non-navigation
-    requests (fetch/XHR/sendBeacon/Image/iframe/etc.) are scope-checked
-    directly, since evaluate_js can use any of them to reach an
-    out-of-scope host without ever navigating the tracked page.
-    """
-    try:
-        if request.is_navigation_request():
-            is_main_frame = True
-            try:
-                frame = request.frame
-                is_main_frame = frame is not None and frame == frame.page.main_frame
-            except Exception:
-                # A popup's first request (target=_blank / window.open) has
-                # no frame yet — Playwright raises here and says to rely on
-                # is_navigation_request() instead. That first request is
-                # always the new page's main-frame navigation.
-                is_main_frame = True
-            if is_main_frame:
-                _serve_scoped_navigation(sid, route, request)
-                return
-        if not _in_scope(request.url):
-            _blocked_nav[sid] = request.url
-            route.abort()
-            return
-    except Exception:
-        pass
-    try:
-        # fallback() (not continue_()) so any other route registered on
-        # this context still gets a chance to handle the request;
-        # continue_() would send it straight to the real network instead.
-        route.fallback()
-    except Exception:
-        pass
-
-
-def _serve_scoped_navigation(sid: str, route, request) -> None:
-    """Follow a main-frame navigation's HTTP redirect chain one hop at a
-    time, checking scope before every hop is actually requested. See
-    browser_agent.py's `_serve_scoped_navigation` for the full rationale.
-    """
-    url = request.url
-    for _ in range(10):
-        if not _in_scope(url):
-            _blocked_nav[sid] = url
-            route.abort()
-            return
-        try:
-            response = route.fetch(url=url, max_redirects=0)
-        except Exception:
-            _blocked_nav[sid] = url
-            try:
-                route.abort()
-            except Exception:
-                pass
-            return
-        if response.status in (301, 302, 303, 307, 308):
-            location = response.headers.get("location")
-            if not location:
-                route.fulfill(response=response)
-                return
-            url = urljoin(url, location)
-            continue
-        route.fulfill(response=response)
-        return
-    _blocked_nav[sid] = url
-    route.abort()
 
 
 def _ensure_session(sid: str = "default"):
@@ -151,7 +107,6 @@ def _ensure_session(sid: str = "default"):
             user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
         )
         _blocked_nav[sid] = None
-        ctx.route("**/*", lambda route, request: _handle_route(sid, route, request))
         page = ctx.new_page()
         _net_log[sid] = []
 
@@ -164,7 +119,22 @@ def _ensure_session(sid: str = "default"):
                 if len(_net_log[sid]) > 80:
                     _net_log[sid] = _net_log[sid][-40:]
 
+        def _on_req_failed(req):
+            # The host-resolver-rules block makes an out-of-scope
+            # navigation fail (net::ERR_NAME_NOT_RESOLVED or similar)
+            # rather than ever completing. Record it so
+            # `_revert_if_out_of_scope` can report the actual target
+            # instead of just the dead error page the session is left on.
+            if _current != sid:
+                return
+            try:
+                if req.is_navigation_request() and not _in_scope(req.url):
+                    _blocked_nav[sid] = req.url
+            except Exception:
+                pass
+
         page.on("request", _on_req)
+        page.on("requestfailed", _on_req_failed)
         _contexts[sid] = ctx
         _pages[sid] = page
 
@@ -226,12 +196,14 @@ def _revert_if_out_of_scope() -> Optional[str]:
     (click-triggered navigation, form submission, JS-driven redirects).
 
     `_nav` validates its target before going there. Every other
-    navigation-capable action is enforced by `_handle_route` aborting any
-    out-of-scope top-level navigation request at the network layer as it
-    happens, so by the time this runs the page never actually reached an
-    out-of-scope origin. This reports that outcome back to the caller
-    (consuming `_blocked_nav`) and, as a defense-in-depth backstop, still
-    reverts if the page's current URL is somehow out of scope.
+    navigation-capable action is enforced by the browser-wide
+    `--host-resolver-rules` set up in `_init_browser`: an out-of-scope host
+    is simply unreachable, so by the time this runs an out-of-scope
+    navigation has already failed rather than completed. This reports that
+    outcome back to the caller (consuming `_blocked_nav`, populated by the
+    `requestfailed` listener in `_ensure_session`) and, as a
+    defense-in-depth backstop, still reverts if the page's current URL is
+    somehow out of scope.
     """
     blocked_url = _blocked_nav.get(_current)
     if blocked_url:
@@ -282,8 +254,8 @@ def _js(code: str) -> dict:
     result = _page().evaluate(code)
     # See browser_agent.py's evaluate_js: a `window.location = ...`
     # assignment returns immediately, before the driver even learns the
-    # resulting navigation request exists — give `_handle_route` (and
-    # `_blocked_nav`) a moment to catch up before checking.
+    # resulting navigation request exists — give the `requestfailed`
+    # listener (and `_blocked_nav`) a moment to catch up before checking.
     _page().wait_for_timeout(500)
     scope_error = _revert_if_out_of_scope()
     if scope_error:
